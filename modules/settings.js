@@ -1,4 +1,4 @@
-﻿/**
+/**
  * modules/settings.js — Combined Settings Screen (Phase 24 revised)
  *
  * Role-aware rendering:
@@ -63,6 +63,8 @@ function _renderOwnerSettings(container, cfg, currentEmail) {
   const currentTagline     = cfg.loginTagline    || '';
   const currentLoginDesc   = cfg.loginDesc       || '';
   const currentLoginFeats  = cfg.loginFeatures   || '';
+  const currentPurchaseGst = cfg.purchaseGstPct  ?? 5;
+  const currentSellingGst  = cfg.sellingGstPct   ?? 5;
 
   container.innerHTML = `
     <div class="admin-settings-wrap">
@@ -124,6 +126,25 @@ function _renderOwnerSettings(container, cfg, currentEmail) {
           <p class="admin-field-hint">One bullet point per line. Leave empty for defaults.</p>
         </div>
         <button id="save-login-branding" class="btn btn-primary admin-save-btn">Save</button>
+      </div>
+
+      <!-- GST Defaults -->
+      <div class="card settings-card">
+        <p class="settings-section-label">GST Defaults</p>
+        <p class="settings-section-hint">Default GST percentages applied when GST is ticked on inventory purchase or selling prices.</p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div class="admin-field-group">
+            <label class="admin-field-label" for="admin-purchase-gst">Default Purchase GST (%)</label>
+            <input id="admin-purchase-gst" type="number" min="0" max="100" step="0.01" class="admin-input"
+                   value="${escapeHtml(currentPurchaseGst)}" placeholder="5" autocomplete="off" />
+          </div>
+          <div class="admin-field-group">
+            <label class="admin-field-label" for="admin-selling-gst">Default Selling GST (%)</label>
+            <input id="admin-selling-gst" type="number" min="0" max="100" step="0.01" class="admin-input"
+                   value="${escapeHtml(currentSellingGst)}" placeholder="5" autocomplete="off" />
+          </div>
+        </div>
+        <button id="save-gst-defaults" class="btn btn-primary admin-save-btn">Save</button>
       </div>
 
       <!-- Theme -->
@@ -290,6 +311,31 @@ function _bindOwnerHandlers(container, currentEmail) {
       const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
       await setDoc(configRef, { loginTagline: tagline, loginDesc: desc, loginFeatures: features }, { merge: true });
       toast.success('Login screen saved');
+    } catch (err) {
+      toast.error('Could not save: ' + err.message);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Save';
+    }
+  });
+
+  // GST Defaults save
+  container.querySelector('#save-gst-defaults').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const purchaseGstPct = parseFloat(container.querySelector('#admin-purchase-gst').value);
+    const sellingGstPct  = parseFloat(container.querySelector('#admin-selling-gst').value);
+    if (isNaN(purchaseGstPct) || purchaseGstPct < 0 || purchaseGstPct > 100) {
+      toast.error('Purchase GST must be between 0 and 100');
+      return;
+    }
+    if (isNaN(sellingGstPct) || sellingGstPct < 0 || sellingGstPct > 100) {
+      toast.error('Selling GST must be between 0 and 100');
+      return;
+    }
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
+      await setDoc(configRef, { purchaseGstPct, sellingGstPct }, { merge: true });
+      toast.success('GST defaults saved');
     } catch (err) {
       toast.error('Could not save: ' + err.message);
     } finally {

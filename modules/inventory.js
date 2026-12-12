@@ -6,11 +6,11 @@
  */
 import { db } from '../lib/firebase-init.js';
 import {
-  collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc
+  collection, doc, getDoc, onSnapshot, addDoc, updateDoc, deleteDoc
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY } from '../shop.config.js';
 import { createModalShell } from '../lib/modal.js';
-import { computeWAC, calculateUnitMargin, isBarcodeDuplicate } from '../lib/costing.js';
+import { computeWAC, calculateUnitMargin, isBarcodeDuplicate, applyGst } from '../lib/costing.js';
 
 // ── Module State ──────────────────────────────────────────────
 let _items        = [];
@@ -19,6 +19,7 @@ let _search       = '';
 let _unsub        = null;
 let _typeFilter   = '';
 let _brandFilter = '';
+let _gstConfig    = { purchaseGstPct: 5, sellingGstPct: 5 };
 
 // ── XSS Safety ────────────────────────────────────────────────
 function escapeHtml(s) {
@@ -136,6 +137,17 @@ export function render(container) {
       _renderList(container);
     }
   );
+
+  // Load configured GST defaults (non-blocking, falls back to 5%)
+  getDoc(doc(db, 'shops', SHOP_ID, 'config', 'main')).then(snap => {
+    if (snap.exists()) {
+      const data = snap.data();
+      _gstConfig = {
+        purchaseGstPct: data.purchaseGstPct != null ? Number(data.purchaseGstPct) : 5,
+        sellingGstPct:  data.sellingGstPct  != null ? Number(data.sellingGstPct)  : 5
+      };
+    }
+  }).catch(() => {});
 }
 
 // ── List Renderer ─────────────────────────────────────────────
@@ -761,6 +773,9 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   const priceGridWrap = document.createElement('div');
   priceGridWrap.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:6px;';
 
+  const sellingGstPct  = _gstConfig.sellingGstPct;
+  const purchaseGstPct = _gstConfig.purchaseGstPct;
+
   const priceCol = document.createElement('div');
   const priceLbl = document.createElement('label');
   priceLbl.style.cssText = 'display:block;font-size:0.82rem;font-weight:500;color:var(--text-secondary);margin-bottom:6px;';
@@ -773,8 +788,23 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   priceInput.style.cssText = _inputStyle();
   priceInput.addEventListener('focus', () => { priceInput.style.borderColor = 'var(--theme-color)'; });
   priceInput.addEventListener('blur',  () => { priceInput.style.borderColor = 'var(--border)'; });
+  const sellingGstWrap = document.createElement('label');
+  sellingGstWrap.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:6px;font-size:0.78rem;color:var(--text-secondary);cursor:pointer;user-select:none;';
+  const sellingGstCb = document.createElement('input');
+  sellingGstCb.id = 'inv-selling-gst-cb';
+  sellingGstCb.type = 'checkbox';
+  sellingGstCb.style.cssText = 'width:15px;height:15px;accent-color:var(--theme-color);cursor:pointer;';
+  const sellingGstLbl = document.createElement('span');
+  sellingGstLbl.textContent = `Add GST (+${sellingGstPct}%)`;
+  sellingGstWrap.appendChild(sellingGstCb);
+  sellingGstWrap.appendChild(sellingGstLbl);
+  const sellingGstPreview = document.createElement('div');
+  sellingGstPreview.id = 'inv-selling-gst-preview';
+  sellingGstPreview.style.cssText = 'font-size:0.73rem;color:var(--text-muted);margin-top:3px;display:none;';
   priceCol.appendChild(priceLbl);
   priceCol.appendChild(priceInput);
+  priceCol.appendChild(sellingGstWrap);
+  priceCol.appendChild(sellingGstPreview);
 
   const costCol = document.createElement('div');
   const costLbl = document.createElement('label');
@@ -789,8 +819,23 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   costInput.style.cssText = _inputStyle();
   costInput.addEventListener('focus', () => { costInput.style.borderColor = 'var(--theme-color)'; });
   costInput.addEventListener('blur',  () => { costInput.style.borderColor = 'var(--border)'; });
+  const purchaseGstWrap = document.createElement('label');
+  purchaseGstWrap.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:6px;font-size:0.78rem;color:var(--text-secondary);cursor:pointer;user-select:none;';
+  const purchaseGstCb = document.createElement('input');
+  purchaseGstCb.id = 'inv-purchase-gst-cb';
+  purchaseGstCb.type = 'checkbox';
+  purchaseGstCb.style.cssText = 'width:15px;height:15px;accent-color:var(--theme-color);cursor:pointer;';
+  const purchaseGstLbl = document.createElement('span');
+  purchaseGstLbl.textContent = `Add GST (+${purchaseGstPct}%)`;
+  purchaseGstWrap.appendChild(purchaseGstCb);
+  purchaseGstWrap.appendChild(purchaseGstLbl);
+  const purchaseGstPreview = document.createElement('div');
+  purchaseGstPreview.id = 'inv-purchase-gst-preview';
+  purchaseGstPreview.style.cssText = 'font-size:0.73rem;color:var(--text-muted);margin-top:3px;display:none;';
   costCol.appendChild(costLbl);
   costCol.appendChild(costInput);
+  costCol.appendChild(purchaseGstWrap);
+  costCol.appendChild(purchaseGstPreview);
 
   priceGridWrap.appendChild(priceCol);
   priceGridWrap.appendChild(costCol);
@@ -801,10 +846,43 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   marginBadge.style.cssText = 'font-size:0.78rem;font-weight:600;padding:4px 8px;border-radius:6px;margin-bottom:14px;display:none;';
   form.appendChild(marginBadge);
 
+  const _getEffectiveSellingPrice = () => {
+    const raw = parseFloat(priceInput.value);
+    if (isNaN(raw) || raw <= 0) return NaN;
+    return sellingGstCb.checked ? applyGst(raw, sellingGstPct) : Math.round(raw * 100) / 100;
+  };
+
+  const _getEffectivePurchasePrice = () => {
+    const raw = parseFloat(costInput.value);
+    if (isNaN(raw) || raw < 0) return null;
+    return purchaseGstCb.checked ? applyGst(raw, purchaseGstPct) : Math.round(raw * 100) / 100;
+  };
+
+  const updateGstPreviews = () => {
+    const rawSp = parseFloat(priceInput.value);
+    if (sellingGstCb.checked && !isNaN(rawSp) && rawSp > 0) {
+      const finalSp = applyGst(rawSp, sellingGstPct);
+      sellingGstPreview.style.display = 'block';
+      sellingGstPreview.textContent = `Final: ${CURRENCY}${finalSp.toFixed(2)} (incl. ${sellingGstPct}% GST)`;
+    } else {
+      sellingGstPreview.style.display = 'none';
+    }
+
+    const rawPp = parseFloat(costInput.value);
+    if (purchaseGstCb.checked && !isNaN(rawPp) && rawPp >= 0) {
+      const finalPp = applyGst(rawPp, purchaseGstPct);
+      purchaseGstPreview.style.display = 'block';
+      purchaseGstPreview.textContent = `Final: ${CURRENCY}${finalPp.toFixed(2)} (incl. ${purchaseGstPct}% GST)`;
+    } else {
+      purchaseGstPreview.style.display = 'none';
+    }
+  };
+
   const updateMarginPreview = () => {
-    const sp = parseFloat(priceInput.value);
-    const pp = parseFloat(costInput.value);
-    if (sp > 0 && !isNaN(pp) && pp >= 0) {
+    updateGstPreviews();
+    const sp = _getEffectiveSellingPrice();
+    const pp = _getEffectivePurchasePrice();
+    if (sp > 0 && pp != null && pp >= 0) {
       const { profit, marginPct } = calculateUnitMargin(sp, pp);
       const isPositive = profit >= 0;
       marginBadge.style.display = 'inline-block';
@@ -817,13 +895,15 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   };
   priceInput.addEventListener('input', updateMarginPreview);
   costInput.addEventListener('input', updateMarginPreview);
+  sellingGstCb.addEventListener('change', updateMarginPreview);
+  purchaseGstCb.addEventListener('change', updateMarginPreview);
 
   if (item && restockBox) {
     const updateRestockCalc = () => {
       const addQ = parseInt(addQtyEl.value, 10);
       const addC = parseFloat(batchCostEl.value);
       const curQ = parseInt(qtyInput.value, 10) || 0;
-      const curC = parseFloat(costInput.value) || 0;
+      const curC = _getEffectivePurchasePrice() || 0;
 
       if (addQ > 0 && !isNaN(addC) && addC >= 0) {
         const newCost = computeWAC(curQ, curC, addQ, addC);
@@ -843,12 +923,13 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
       const addQ = parseInt(addQtyEl.value, 10);
       const addC = parseFloat(batchCostEl.value);
       const curQ = parseInt(qtyInput.value, 10) || 0;
-      const curC = parseFloat(costInput.value) || 0;
+      const curC = _getEffectivePurchasePrice() || 0;
       if (addQ > 0 && !isNaN(addC) && addC >= 0) {
         const newCost = computeWAC(curQ, curC, addQ, addC);
         const newStock = curQ + addQ;
         qtyInput.value = newStock;
         costInput.value = newCost;
+        purchaseGstCb.checked = false;
         updateMarginPreview();
         restockBox.style.display = 'none';
         restockBtn.innerHTML = '<span>📦</span> <span>+ Restock Assistant</span>';
@@ -1040,8 +1121,16 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
     } else {
       qtyInput.value = item.stock ?? 0;
     }
-    priceInput.value  = item.price ?? '';
-    if (item.purchase_price != null) {
+    if (item.selling_gst_applied && item.selling_base_price != null) {
+      priceInput.value = item.selling_base_price;
+      sellingGstCb.checked = true;
+    } else {
+      priceInput.value = item.price ?? '';
+    }
+    if (item.purchase_gst_applied && item.purchase_base_price != null) {
+      costInput.value = item.purchase_base_price;
+      purchaseGstCb.checked = true;
+    } else if (item.purchase_price != null) {
       costInput.value = item.purchase_price;
     }
     updateMarginPreview();
@@ -1055,7 +1144,8 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   saveBtn.addEventListener('click', async () => {
     errEl.style.display = 'none';
     const name      = nameInput.value.trim();
-    const price     = parseFloat(priceInput.value);
+    const rawPrice  = parseFloat(priceInput.value);
+    const price     = _getEffectiveSellingPrice();
     const threshold = parseInt(threshInput.value, 10);
     if (!item && !name)                    { errEl.textContent = 'Name is required.';             errEl.style.display = 'block'; return; }
     if (!(price > 0))                      { errEl.textContent = 'Price must be greater than 0.'; errEl.style.display = 'block'; return; }
@@ -1063,7 +1153,13 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 
     const barcode = form.querySelector('#inv-barcode')?.value.trim() || null;
     const rawCost = parseFloat(form.querySelector('#inv-purchase-price')?.value);
-    const purchase_price = (!isNaN(rawCost) && rawCost >= 0) ? rawCost : null;
+    const purchase_price = _getEffectivePurchasePrice();
+    const selling_gst_applied  = sellingGstCb.checked;
+    const selling_gst_pct      = selling_gst_applied ? sellingGstPct : 0;
+    const selling_base_price   = selling_gst_applied ? Math.round(rawPrice * 100) / 100 : null;
+    const purchase_gst_applied = Boolean(purchaseGstCb.checked && purchase_price != null);
+    const purchase_gst_pct     = purchase_gst_applied ? purchaseGstPct : 0;
+    const purchase_base_price  = purchase_gst_applied ? Math.round(rawCost * 100) / 100 : null;
 
     if (barcode && isBarcodeDuplicate(_items, barcode, item?.id)) {
       errEl.textContent = `Duplicate barcode: "${barcode}" is already assigned to another item.`;
@@ -1151,6 +1247,12 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
         variants,
         barcode,
         purchase_price,
+        selling_gst_applied,
+        selling_gst_pct,
+        selling_base_price,
+        purchase_gst_applied,
+        purchase_gst_pct,
+        purchase_base_price,
         costing_method: 'wac'
       });
       _close(true);
@@ -1169,11 +1271,21 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 function _showAddModal(container) {
   _showPieceModal(
     container, 'Add Item', null,
-    async ({ name, unitType, unit, price, stock, threshold, hasSizes, sizes, type, brand, color, has_colors, has_sizes, variants, barcode, purchase_price, costing_method }) => {
+    async ({ name, unitType, unit, price, stock, threshold, hasSizes, sizes, type, brand, color, has_colors, has_sizes, variants, barcode, purchase_price, selling_gst_applied, selling_gst_pct, selling_base_price, purchase_gst_applied, purchase_gst_pct, purchase_base_price, costing_method }) => {
       const docData = { name, unitType, unit, price, stock, threshold, hasSizes, type, brand, color,
         has_colors: has_colors ?? false, has_sizes: has_sizes ?? false };
       if (barcode) docData.barcode = barcode;
       if (purchase_price != null) docData.purchase_price = purchase_price;
+      if (selling_gst_applied) {
+        docData.selling_gst_applied = true;
+        docData.selling_gst_pct = selling_gst_pct;
+        docData.selling_base_price = selling_base_price;
+      }
+      if (purchase_gst_applied) {
+        docData.purchase_gst_applied = true;
+        docData.purchase_gst_pct = purchase_gst_pct;
+        docData.purchase_base_price = purchase_base_price;
+      }
       if (costing_method) docData.costing_method = costing_method;
       if (hasSizes && sizes) docData.sizes = sizes;
       if (has_colors && variants) docData.variants = variants;
@@ -1187,11 +1299,17 @@ function _showAddModal(container) {
 function _showEditModal(container, item) {
   _showPieceModal(
     container, `Edit: ${item.name}`, item,
-    async ({ unitType, unit, price, stock, threshold, hasSizes, sizes, type, brand, color, has_colors, has_sizes, variants, barcode, purchase_price, costing_method }) => {
+    async ({ unitType, unit, price, stock, threshold, hasSizes, sizes, type, brand, color, has_colors, has_sizes, variants, barcode, purchase_price, selling_gst_applied, selling_gst_pct, selling_base_price, purchase_gst_applied, purchase_gst_pct, purchase_base_price, costing_method }) => {
       const updates = { unitType, unit, price, stock, threshold, hasSizes, type, brand, color,
         has_colors: has_colors ?? false, has_sizes: has_sizes ?? false,
         barcode: barcode || null,
         purchase_price: purchase_price != null ? purchase_price : null,
+        selling_gst_applied: Boolean(selling_gst_applied),
+        selling_gst_pct: selling_gst_applied ? selling_gst_pct : 0,
+        selling_base_price: selling_gst_applied ? selling_base_price : null,
+        purchase_gst_applied: Boolean(purchase_gst_applied),
+        purchase_gst_pct: purchase_gst_applied ? purchase_gst_pct : 0,
+        purchase_base_price: purchase_gst_applied ? purchase_base_price : null,
         costing_method: costing_method || 'wac'
       };
       if (hasSizes && sizes) updates.sizes = sizes;
