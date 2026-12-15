@@ -180,5 +180,27 @@ service cloud.firestore {
       allow read, write: if isAuthorized(shopId);
     }
 
+    // ── staff_profiles (tracks active sign-in status per staff email) ─────────
+
+    match /shops/{shopId}/staff_profiles/{emailKey} {
+      allow read: if isOwnerOrAdmin(shopId)
+        || (isAuthenticated() && request.auth.token.email == emailKey);
+      allow create, update: if isAuthorized(shopId)
+        && request.auth.token.email == emailKey;
+      allow delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
+    }
+
+    // ── access_requests (optional self-request flow when enabled by owner) ────
+
+    match /shops/{shopId}/access_requests/{emailKey} {
+      allow read: if (isAuthenticated() && request.auth.token.email == emailKey)
+        || (isAuthorized(shopId) && getRole(shopId) == 'owner');
+      allow create, update: if isAuthenticated()
+        && request.auth.token.email == emailKey
+        && hasConfig(shopId)
+        && getConfig(shopId).get('accessMode', 'invite_only') == 'request_access';
+      allow delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
+    }
+
   }
 }

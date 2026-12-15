@@ -113,7 +113,7 @@ function showSignInStep(container, prefillEmail = '', loginCfg = {}) {
 }
 
 async function handleSignIn(container) {
-  const email = document.getElementById('email-input').value.trim();
+  const email = document.getElementById('email-input').value.trim().toLowerCase();
   const password = document.getElementById('password-input').value;
   const errorEl = document.getElementById('auth-error');
   const btn = document.getElementById('sign-in-btn');
@@ -185,7 +185,7 @@ function showCreateAccountStep(container, loginCfg = {}) {
 }
 
 async function handleCreateAccount(container) {
-  const email = document.getElementById('new-email-input').value.trim();
+  const email = document.getElementById('new-email-input').value.trim().toLowerCase();
   const password = document.getElementById('new-password-input').value;
   const confirm = document.getElementById('confirm-password-input').value;
   const errorEl = document.getElementById('create-error');
@@ -294,22 +294,24 @@ async function handleForgotPassword() {
 // ----- Bootstrap shop config on first sign-up -----
 async function bootstrapShopConfig(user) {
   try {
+    const email = (user.email || '').trim().toLowerCase();
     const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
     const configSnap = await getDoc(configRef);
-    if (!configSnap.exists()) {
+    if (!configSnap.exists() && email) {
       await setDoc(configRef, {
         shop_name: SHOP_NAME,
-        authorized_emails: [user.email],
+        authorized_emails: [email],
         whatsapp_number: WHATSAPP_NUMBER || '',
-        staff_roles: { [user.email]: 'owner' },
+        staff_roles: { [email]: 'owner' },
+        accessMode: 'invite_only',
         created_at: serverTimestamp()
       });
+      window.location.hash = '#/dashboard';
     }
   } catch (err) {
     // Non-fatal: if config already exists or rules block write, proceed normally
     console.warn('[Vikretha] bootstrapShopConfig error:', err.code);
   }
-  window.location.hash = '#/dashboard';
 }
 
 // ----- Helpers -----

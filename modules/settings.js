@@ -8,8 +8,8 @@
  */
 import { auth, db, applyTheme } from '../lib/firebase-init.js';
 import {
-  doc, getDoc, setDoc, updateDoc, arrayUnion, arrayRemove,
-  FieldPath, deleteField
+  doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs,
+  arrayUnion, arrayRemove, FieldPath, deleteField
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, SHOP_NAME, LOGO_URL, RECEIPT_FOOTER, COLOR_THEME, THEME_PALETTES } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
@@ -43,7 +43,7 @@ export async function render(container) {
     return;
   }
 
-  const role = cfg.staff_roles?.[currentEmail];
+  const role = cfg.staff_roles?.[currentEmail] || cfg.staff_roles?.[currentEmail.toLowerCase()];
 
   if (role === 'owner') {
     _renderOwnerSettings(container, cfg, currentEmail);
@@ -65,6 +65,7 @@ function _renderOwnerSettings(container, cfg, currentEmail) {
   const currentLoginFeats  = cfg.loginFeatures   || '';
   const currentPurchaseGst = cfg.purchaseGstPct  ?? 5;
   const currentSellingGst  = cfg.sellingGstPct   ?? 5;
+  const currentAccessMode  = cfg.accessMode === 'request_access' ? 'request_access' : 'invite_only';
 
   container.innerHTML = `
     <div class="admin-settings-wrap">
@@ -167,28 +168,51 @@ function _renderOwnerSettings(container, cfg, currentEmail) {
         </div>
       </div>
 
+      <!-- Access Mode -->
+      <div class="card settings-card">
+        <p class="settings-section-label">Shop Access Mode</p>
+        <p class="settings-section-hint">Choose what happens when an uninvited user signs in or creates an account.</p>
+        <div class="access-mode-options" role="radiogroup" aria-label="Shop access mode">
+          <label class="access-mode-option">
+            <input type="radio" name="access-mode" value="invite_only" ${currentAccessMode === 'invite_only' ? 'checked' : ''} />
+            <div>
+              <div class="access-mode-title">Strict Invite-Only (Recommended)</div>
+              <div class="access-mode-desc">Only pre-added emails can enter. Others see "Please check with owner/supervisor to grant permission to your email."</div>
+            </div>
+          </label>
+          <label class="access-mode-option">
+            <input type="radio" name="access-mode" value="request_access" ${currentAccessMode === 'request_access' ? 'checked' : ''} />
+            <div>
+              <div class="access-mode-title">Allow Access Requests</div>
+              <div class="access-mode-desc">Uninvited users can send an access request to appear below for your approval.</div>
+            </div>
+          </label>
+        </div>
+        <button id="save-access-mode" class="btn btn-primary admin-save-btn">Save</button>
+      </div>
+
       <!-- Staff Access -->
-      ${_staffSectionHTML()}
+      ${_staffSectionHTML(true)}
 
     </div>
   `;
 
   _bindOwnerHandlers(container, currentEmail);
-  _bindStaffHandlers(container, currentEmail);
+  _bindStaffHandlers(container, currentEmail, true);
 }
 
 // ── Admin: staff management only ─────────────────────────────────────────────
 function _renderAdminSettings(container, currentEmail) {
   container.innerHTML = `
     <div class="admin-settings-wrap">
-      ${_staffSectionHTML()}
+      ${_staffSectionHTML(false)}
     </div>
   `;
-  _bindStaffHandlers(container, currentEmail);
+  _bindStaffHandlers(container, currentEmail, false);
 }
 
 // ── Shared staff section HTML ─────────────────────────────────────────────────
-function _staffSectionHTML() {
+function _staffSectionHTML(isOwner = false) {
   return `
     <div class="card settings-card" id="settings-staff-card">
       <p class="settings-section-label">Staff Access</p>
@@ -201,12 +225,17 @@ function _staffSectionHTML() {
                aria-label="Staff email address"
                placeholder="staff@example.com" autocomplete="off" />
         <select id="add-role-select" class="settings-role-select" aria-label="Staff role">
-          <option value="member">Member</option>
+          <option value="cashier">Cashier</option>
           <option value="admin">Admin</option>
         </select>
         <button type="submit" class="settings-add-btn">Add</button>
       </form>
       <p id="add-email-error" class="settings-error" style="display:none;"></p>
+      ${isOwner ? `
+        <div id="pending-requests-wrap" class="pending-requests-wrap" style="display:none;">
+          <p class="settings-section-label" style="margin-top:16px;">Pending Access Requests</p>
+          <div id="pending-requests-list" class="staff-email-list"></div>
+        </div>` : ''}
     </div>`;
 }
 
@@ -342,18 +371,95 @@ function _bindOwnerHandlers(container, currentEmail) {
       btn.disabled = false; btn.textContent = 'Save';
     }
   });
+
+  // Access Mode save
+  container.querySelector('#save-access-mode').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const selected = container.querySelector('input[name="access-mode"]:checked')?.value || 'invite_only';
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
+      await setDoc(configRef, { accessMode: selected }, { merge: true });
+      toast.success('Shop access mode saved');
+      if (typeof container._reloadPendingRequests === 'function') {
+        await container._reloadPendingRequests(selected);
+      }
+    } catch (err) {
+      toast.error('Could not save: ' + err.message);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Save';
+    }
+  });
 }
 
 // ── Shared: staff section handlers ───────────────────────────────────────────
-function _bindStaffHandlers(container, currentEmail) {
+function _bindStaffHandlers(container, currentEmail, isOwner = false) {
+  async function _loadPendingRequests(overrideAccessMode = null) {
+    if (!isOwner) return;
+    const wrap = container.querySelector('#pending-requests-wrap');
+    const list = container.querySelector('#pending-requests-list');
+    if (!wrap || !list) return;
+
+    try {
+      let accessMode = overrideAccessMode;
+      if (!accessMode) {
+        const cfgSnap = await getDoc(doc(db, 'shops', SHOP_ID, 'config', 'main'));
+        accessMode = cfgSnap.exists() ? (cfgSnap.data().accessMode || 'invite_only') : 'invite_only';
+      }
+      const reqSnap = await getDocs(collection(db, 'shops', SHOP_ID, 'access_requests'));
+      const requests = reqSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+      if (accessMode !== 'request_access' && requests.length === 0) {
+        wrap.style.display = 'none';
+        return;
+      }
+
+      wrap.style.display = 'block';
+      if (requests.length === 0) {
+        list.innerHTML = '<p class="settings-empty">No pending access requests.</p>';
+        return;
+      }
+
+      list.innerHTML = requests.map(req => {
+        const email = (req.email || req.id || '').toLowerCase();
+        return `
+          <div class="staff-email-item" data-req-email="${escapeHtml(email)}">
+            <div class="staff-email-info">
+              <span class="staff-email-text">${escapeHtml(email)}</span>
+              <span class="staff-status-badge status-pending">Requested</span>
+            </div>
+            <div class="req-actions">
+              <select class="settings-role-select req-role-select" aria-label="Role for ${escapeHtml(email)}">
+                <option value="cashier">Cashier</option>
+                <option value="admin">Admin</option>
+              </select>
+              <button type="button" class="req-approve-btn" data-email="${escapeHtml(email)}">Approve</button>
+              <button type="button" class="staff-remove-btn req-dismiss-btn" data-email="${escapeHtml(email)}">Dismiss</button>
+            </div>
+          </div>`;
+      }).join('');
+    } catch (err) {
+      console.warn('[Vikretha] Could not load access requests:', err);
+    }
+  }
+
+  container._reloadPendingRequests = _loadPendingRequests;
+
   async function _loadStaff() {
     const staffList = container.querySelector('#staff-list');
     staffList.innerHTML = '<p class="settings-loading">Loading…</p>';
     try {
       const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
-      const snap = await getDoc(configRef);
+      const [snap, profilesSnap] = await Promise.all([
+        getDoc(configRef),
+        getDocs(collection(db, 'shops', SHOP_ID, 'staff_profiles')).catch(() => ({ docs: [] }))
+      ]);
       const emails = snap.exists() ? (snap.data().authorized_emails || []) : [];
       const roles  = snap.exists() ? (snap.data().staff_roles || {}) : {};
+      const profiles = {};
+      (profilesSnap.docs || []).forEach(d => {
+        profiles[d.id.toLowerCase()] = d.data();
+      });
 
       if (emails.length === 0) {
         staffList.innerHTML = '<p class="settings-empty">No staff added yet.</p>';
@@ -361,13 +467,19 @@ function _bindStaffHandlers(container, currentEmail) {
       }
 
       staffList.innerHTML = emails.map(email => {
-        const role   = roles[email] || 'member';
-        const isSelf = email === currentEmail;
+        const norm   = email.toLowerCase();
+        const role   = roles[email] || roles[norm] || 'cashier';
+        const isSelf = norm === currentEmail.toLowerCase();
+        const isActive = Boolean(profiles[norm]?.status === 'active');
+        const statusBadge = isActive
+          ? '<span class="staff-status-badge status-active">Active</span>'
+          : '<span class="staff-status-badge status-pending">Pending Sign-in</span>';
         return `
           <div class="staff-email-item">
             <div class="staff-email-info">
               <span class="staff-email-text">${escapeHtml(email)}</span>
               <span class="staff-role-badge role-${role}">${role}</span>
+              ${statusBadge}
             </div>
             <button class="staff-remove-btn"
               data-email="${escapeHtml(email)}"
@@ -385,6 +497,51 @@ function _bindStaffHandlers(container, currentEmail) {
   }
 
   _loadStaff();
+  _loadPendingRequests();
+
+  // Approve / Dismiss pending requests (owner only)
+  const reqListEl = container.querySelector('#pending-requests-list');
+  if (reqListEl) {
+    reqListEl.addEventListener('click', async (e) => {
+      const approveBtn = e.target.closest('.req-approve-btn');
+      const dismissBtn = e.target.closest('.req-dismiss-btn');
+      if (!approveBtn && !dismissBtn) return;
+
+      const row = e.target.closest('.staff-email-item');
+      const email = (approveBtn || dismissBtn).dataset.email;
+      const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
+      const reqRef = doc(db, 'shops', SHOP_ID, 'access_requests', email);
+
+      if (approveBtn) {
+        const role = row?.querySelector('.req-role-select')?.value || 'cashier';
+        approveBtn.disabled = true;
+        approveBtn.textContent = '...';
+        try {
+          await setDoc(configRef, { authorized_emails: arrayUnion(email) }, { merge: true });
+          await updateDoc(configRef, new FieldPath('staff_roles', email), role);
+          await deleteDoc(reqRef).catch(() => {});
+          toast.success(`Approved ${email} as ${role}`);
+          await Promise.all([_loadStaff(), _loadPendingRequests()]);
+        } catch (err) {
+          approveBtn.disabled = false;
+          approveBtn.textContent = 'Approve';
+          toast.error('Could not approve: ' + err.message);
+        }
+      } else if (dismissBtn) {
+        dismissBtn.disabled = true;
+        dismissBtn.textContent = '...';
+        try {
+          await deleteDoc(reqRef);
+          toast.success(`Dismissed request from ${email}`);
+          await _loadPendingRequests();
+        } catch (err) {
+          dismissBtn.disabled = false;
+          dismissBtn.textContent = 'Dismiss';
+          toast.error('Could not dismiss: ' + err.message);
+        }
+      }
+    });
+  }
 
   // Remove email
   container.querySelector('#staff-list').addEventListener('click', async (e) => {
@@ -400,6 +557,7 @@ function _bindStaffHandlers(container, currentEmail) {
           'authorized_emails', arrayRemove(emailToRemove),
           new FieldPath('staff_roles', emailToRemove), deleteField()
         );
+        await deleteDoc(doc(db, 'shops', SHOP_ID, 'staff_profiles', emailToRemove.toLowerCase())).catch(() => {});
         await _loadStaff();
       } catch (err) {
         console.error('[Vikretha] Could not remove email:', err);
@@ -434,9 +592,12 @@ function _bindStaffHandlers(container, currentEmail) {
       const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
       await setDoc(configRef, { authorized_emails: arrayUnion(email) }, { merge: true });
       await updateDoc(configRef, new FieldPath('staff_roles', email), role);
+      if (isOwner) {
+        await deleteDoc(doc(db, 'shops', SHOP_ID, 'access_requests', email)).catch(() => {});
+      }
       input.value = '';
-      roleSelect.value = 'member';
-      await _loadStaff();
+      roleSelect.value = 'cashier';
+      await Promise.all([_loadStaff(), _loadPendingRequests()]);
     } catch (err) {
       console.error('[Vikretha] Could not add email:', err);
       errorEl.textContent = 'Could not add: ' + err.message;

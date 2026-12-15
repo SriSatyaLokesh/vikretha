@@ -750,8 +750,24 @@ select.form-input { cursor: pointer; }
 .staff-email-info { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .staff-email-text { font-size: 0.875rem; font-weight: 500; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .staff-role-badge { font-size: 0.6875rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: var(--radius-full); white-space: nowrap; flex-shrink: 0; }
-.role-admin  { background: var(--primary-light); color: var(--primary-hover); }
-.role-member { background: var(--surface-hover); color: var(--text-secondary); }
+.role-owner   { background: #fef3c7; color: #92400e; }
+.role-admin   { background: var(--primary-light); color: var(--primary-hover); }
+.role-cashier,
+.role-member  { background: var(--surface-hover); color: var(--text-secondary); }
+.staff-status-badge { font-size: 0.6875rem; font-weight: 600; padding: 2px 7px; border-radius: var(--radius-full); white-space: nowrap; flex-shrink: 0; }
+.status-active  { background: #dcfce7; color: #166534; }
+.status-pending { background: #f1f5f9; color: #64748b; }
+.access-mode-options { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.access-mode-option { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1.5px solid var(--border); border-radius: var(--radius); background: var(--surface-subtle); cursor: pointer; transition: border-color var(--transition-fast); }
+.access-mode-option:has(input:checked) { border-color: var(--primary); background: var(--primary-light); }
+.access-mode-option input[type="radio"] { margin-top: 3px; accent-color: var(--primary); flex-shrink: 0; }
+.access-mode-title { font-size: 0.875rem; font-weight: 600; color: var(--text-primary); }
+.access-mode-desc { font-size: 0.8rem; color: var(--text-secondary); margin-top: 2px; line-height: 1.4; }
+.req-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.req-role-select { height: 34px; font-size: 0.8125rem; }
+.req-approve-btn { height: 34px; padding: 0 12px; background: var(--primary); color: #fff; border-radius: var(--radius-sm); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
+.req-approve-btn:hover:not(:disabled) { background: var(--primary-hover); }
+.req-approve-btn:disabled { opacity: 0.5; }
 .staff-remove-btn { font-size: 0.8125rem; font-weight: 500; color: var(--danger); padding: 6px 10px; border-radius: var(--radius-sm); background: transparent; transition: background var(--transition-fast); min-height: 32px; flex-shrink: 0; }
 .staff-remove-btn:hover:not(:disabled) { background: var(--danger-bg); }
 .staff-remove-btn:disabled { opacity: 0.4; cursor: not-allowed; }

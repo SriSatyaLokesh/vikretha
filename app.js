@@ -225,7 +225,8 @@ async function _injectRoleNav(userEmail) {
     const { SHOP_ID } = await import('./shop.config.js');
     const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
     const snap = await getDoc(configRef);
-    const role = snap.exists() ? snap.data().staff_roles?.[userEmail] : null;
+    const staffRoles = snap.exists() ? (snap.data().staff_roles || {}) : {};
+    const role = staffRoles[userEmail] || staffRoles[userEmail.toLowerCase()] || null;
     // Only owner and admin get a Settings nav item
     if (role !== 'owner' && role !== 'admin') return;
 
@@ -258,23 +259,147 @@ async function _injectRoleNav(userEmail) {
 
 // ----- Auth Guard + Router -----
 let currentUser = null;
+let isAuthorizedUser = false;
 
-onAuthStateChanged(auth, (user) => {
+function _escapeHtml(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+async function _fetchShopConfigWithBootstrapRetry(db, docFn, getDocFn) {
+  const configRef = docFn(db, 'shops', SHOP_ID, 'config', 'main');
+  let snap = await getDocFn(configRef);
+  if (!snap.exists()) {
+    // Allow first-time Create Account bootstrapShopConfig() to finish writing
+    await new Promise(r => setTimeout(r, 700));
+    snap = await getDocFn(configRef);
+  }
+  return snap;
+}
+
+async function _renderUnauthorizedScreen(user, cfg, db, firestoreFns) {
+  const { doc, getDoc, setDoc, serverTimestamp } = firestoreFns;
+  const { signOut } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
+  const root = document.getElementById('app');
+  const email = (user.email || '').trim().toLowerCase();
+  const accessMode = cfg.accessMode === 'request_access' ? 'request_access' : 'invite_only';
+  const shopDisplay = cfg.shopName || SHOP_NAME;
+
+  let alreadyRequested = false;
+  if (accessMode === 'request_access' && email) {
+    try {
+      const reqSnap = await getDoc(doc(db, 'shops', SHOP_ID, 'access_requests', email));
+      alreadyRequested = reqSnap.exists();
+    } catch (_) {}
+  }
+
+  const messageHtml = accessMode === 'request_access'
+    ? (alreadyRequested
+        ? 'Your access request has been sent. Please wait for the shop owner to approve it.'
+        : 'Your email does not have access to this shop yet. You can send an access request to the owner.')
+    : 'Please check with owner/supervisor to grant permission to your email.';
+
+  const actionBtnHtml = (accessMode === 'request_access' && !alreadyRequested)
+    ? `<button id="request-access-btn" class="btn btn-primary btn-full" style="margin-bottom:10px;">Request Access</button>`
+    : '';
+
+  root.innerHTML = `
+    <div class="auth-screen">
+      <div class="auth-brand-panel">
+        <div class="auth-brand-tagline">${_escapeHtml(shopDisplay)}</div>
+        <p class="auth-brand-desc">Shop access is managed by the owner.</p>
+      </div>
+      <div class="auth-form-panel">
+        <div class="auth-card">
+          <div class="auth-logo">${SHOP_ICON_SVG}</div>
+          <h1 class="auth-title">Access Required</h1>
+          <p class="auth-subtitle">Signed in as <strong>${_escapeHtml(user.email || '')}</strong></p>
+          <div id="unauth-status-msg" class="alert ${alreadyRequested ? 'alert-success' : 'alert-error'}" style="margin-bottom:16px;font-size:0.875rem;line-height:1.5;">
+            ${messageHtml}
+          </div>
+          ${actionBtnHtml}
+          <button id="unauth-signout-btn" class="btn btn-full settings-signout-btn">Sign Out</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const reqBtn = document.getElementById('request-access-btn');
+  if (reqBtn) {
+    reqBtn.addEventListener('click', async () => {
+      reqBtn.disabled = true;
+      reqBtn.textContent = 'Sending request...';
+      try {
+        await setDoc(doc(db, 'shops', SHOP_ID, 'access_requests', email), {
+          email,
+          uid: user.uid,
+          requestedAt: serverTimestamp()
+        });
+        const msgEl = document.getElementById('unauth-status-msg');
+        if (msgEl) {
+          msgEl.className = 'alert alert-success';
+          msgEl.textContent = 'Your access request has been sent. Please wait for the shop owner to approve it.';
+        }
+        reqBtn.remove();
+      } catch (err) {
+        reqBtn.disabled = false;
+        reqBtn.textContent = 'Request Access';
+        const msgEl = document.getElementById('unauth-status-msg');
+        if (msgEl) msgEl.textContent = 'Could not send request: ' + (err.message || 'Permission denied');
+      }
+    });
+  }
+
+  document.getElementById('unauth-signout-btn')?.addEventListener('click', async () => {
+    await signOut(auth);
+  });
+}
+
+onAuthStateChanged(auth, async (user) => {
   currentUser = user;
+  isAuthorizedUser = false;
+
   if (!user) {
     // Unauthenticated — render auth screen fullscreen (no app shell)
     const root = document.getElementById('app');
     root.innerHTML = '';
     import('./modules/auth.js').then(m => m.render(root)).catch(console.error);
-  } else {
-    // Authenticated — mount shell, then route
+    return;
+  }
+
+  try {
+    const { db, loadThemeFromFirestore } = await import('./lib/firebase-init.js');
+    const firestoreFns = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
+    const { doc, getDoc, setDoc, serverTimestamp } = firestoreFns;
+
+    const snap = await _fetchShopConfigWithBootstrapRetry(db, doc, getDoc);
+    const cfg = snap.exists() ? snap.data() : null;
+    const normalizedEmail = (user.email || '').trim().toLowerCase();
+    const authorizedEmails = (cfg?.authorized_emails || []).map(e => String(e).trim().toLowerCase());
+    const authorized = Boolean(cfg && normalizedEmail && authorizedEmails.includes(normalizedEmail));
+
+    if (!authorized) {
+      await _renderUnauthorizedScreen(user, cfg || {}, db, firestoreFns);
+      return;
+    }
+
+    isAuthorizedUser = true;
+
+    // Non-blocking: record active sign-in status for Settings staff list
+    setDoc(doc(db, 'shops', SHOP_ID, 'staff_profiles', normalizedEmail), {
+      uid: user.uid,
+      email: normalizedEmail,
+      status: 'active',
+      lastLoginAt: serverTimestamp()
+    }, { merge: true }).catch(() => {});
+
+    // Authorized — mount shell, then route
     mountAppShell();
     _initHeaderControls();
     _initDesktopKeyboardShortcuts();
     _updateSidebarBrand();
     // Load theme from Firestore (overrides static COLOR_THEME default)
-    import('./lib/firebase-init.js').then(({ loadThemeFromFirestore }) => loadThemeFromFirestore()).catch(() => {});
-    if (user.email) _injectRoleNav(user.email);
+    loadThemeFromFirestore().catch(() => {});
+    if (normalizedEmail) _injectRoleNav(normalizedEmail);
     const route = (window.location.hash.replace('#/', '') || '').split('/')[0];
     if (!route || route === 'login') {
       // Root or login page → send to dashboard (triggers hashchange → handleRoute)
@@ -282,6 +407,10 @@ onAuthStateChanged(auth, (user) => {
     } else {
       handleRoute();
     }
+  } catch (err) {
+    console.error('[Vikretha] Auth authorization check failed:', err);
+    const root = document.getElementById('app');
+    root.innerHTML = `<div class="admin-denied" style="padding:32px;text-align:center;"><p>Could not verify shop access. Please refresh and try again.</p></div>`;
   }
 });
 
@@ -296,11 +425,13 @@ async function handleRoute() {
     ? decodeURIComponent(routeParts.slice(1).join('/'))
     : null;
 
-  // If unauthenticated and trying to access protected route → show auth fullscreen
-  if (!currentUser && PROTECTED_ROUTES.includes(route)) {
-    const root = document.getElementById('app');
-    root.innerHTML = '';
-    import('./modules/auth.js').then(m => m.render(root)).catch(console.error);
+  // If unauthenticated or unauthorized and trying to access protected route → block
+  if ((!currentUser || !isAuthorizedUser) && PROTECTED_ROUTES.includes(route)) {
+    if (!currentUser) {
+      const root = document.getElementById('app');
+      root.innerHTML = '';
+      import('./modules/auth.js').then(m => m.render(root)).catch(console.error);
+    }
     return;
   }
 
@@ -399,7 +530,7 @@ async function handleRoute() {
 
 // Listen for hash changes
 window.addEventListener('hashchange', () => {
-  if (!currentUser) return;
+  if (!currentUser || !isAuthorizedUser) return;
   const route = (window.location.hash.replace('#/', '') || '').split('/')[0];
   if (!route || route === 'login') {
     window.location.hash = '#/dashboard';
