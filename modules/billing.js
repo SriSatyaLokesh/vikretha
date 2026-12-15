@@ -8,18 +8,21 @@ import { db } from '../lib/firebase-init.js';
 import { auth } from '../lib/firebase-init.js';
 import {
   collection, doc, addDoc, runTransaction, writeBatch,
-  onSnapshot, increment, serverTimestamp, getDocs, setDoc
+  onSnapshot, increment, serverTimestamp, getDocs, setDoc,
+  query, where
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
-import { calculateSaleFinancials, findItemByBarcode } from '../lib/costing.js';
+import { calculateSaleFinancials, findItemByBarcode, allocateSaleToBatches } from '../lib/costing.js';
 
 // ── Module State ──────────────────────────────────────────────
 let _inventory = [];        // [{ id, name, price, unit, stock }]
+let _openBatches = [];      // open purchase batches for FIFO profit tracking
 let _cart      = new Map(); // item_id → { id, name, price, unit, qty }
 let _discMode  = 'pct';     // 'pct' | 'inr'
 let _unsubInv  = null;      // inventory onSnapshot unsubscribe
+let _unsubBatches = null;   // open batches onSnapshot unsubscribe
 let _customers = [];        // [{ name, phone }] — loaded once per billing session
 let _billingTypeFilter   = '';
 let _billingbrandFilter = '';
@@ -87,6 +90,8 @@ async function _loadCustomers() {
 // ── Entry Point ───────────────────────────────────────────────
 export function render(container) {
   _unsubInv?.();           // clean up previous listener
+  _unsubBatches?.();
+  _openBatches = [];
   _cart      = new Map();
   _discMode  = 'pct';
   _customers = [];
@@ -1393,6 +1398,11 @@ function _loadInventory(container) {
     const q = container.querySelector('#product-search')?.value ?? '';
     _renderGrid(q);
   }, err => console.error('[Billing] inventory snapshot error', err));
+
+  const batchQ = query(collection(db, 'shops', SHOP_ID, 'batches'), where('status', '==', 'open'));
+  _unsubBatches = onSnapshot(batchQ, snap => {
+    _openBatches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  }, err => console.warn('[Billing] batches snapshot error', err));
 }
 
 // ── Sequential Sale ID via Firestore transaction ──────────────
@@ -1513,6 +1523,30 @@ async function _handleSubmit(container) {
   try {
     const batch      = writeBatch(db);
     const saleRef    = doc(db, 'shops', SHOP_ID, 'sales', saleId);
+
+    // FIFO batch allocation for realized batch profit tracking
+    const discountRatio = subtotal > 0 ? (total / subtotal) : 1;
+    let workingBatches = _openBatches.map(b => ({
+      ...b,
+      items: Array.isArray(b.items) ? b.items.map(it => ({ ...it })) : []
+    }));
+    const dirtyBatches = new Map();
+
+    for (const item of cartArr) {
+      if (item.adhoc || !item.item_id || workingBatches.length === 0) continue;
+      const effectiveUnitPrice = Number(item.unit_price || 0) * discountRatio;
+      const { allocations, updatedBatches } = allocateSaleToBatches(
+        workingBatches, item.item_id, item.size_key, item.qty, effectiveUnitPrice
+      );
+      if (allocations.length > 0) {
+        item.batch_allocations = allocations;
+        for (const [bId, bData] of updatedBatches.entries()) {
+          dirtyBatches.set(bId, bData);
+          workingBatches = workingBatches.map(wb => wb.id === bId ? bData : wb);
+        }
+      }
+    }
+
     // 1. Sale document
     batch.set(saleRef, {
       saleId, timestamp: serverTimestamp(),
@@ -1534,6 +1568,19 @@ async function _handleSubmit(container) {
       } else {
         batch.update(invRef, { stock: increment(-item.qty) });
       }
+    }
+
+    // 3. Batch realized profit & sold_qty updates
+    for (const [bId, bData] of dirtyBatches.entries()) {
+      batch.update(doc(db, 'shops', SHOP_ID, 'batches', bId), {
+        items: bData.items,
+        sold_qty: bData.sold_qty,
+        realized_revenue: bData.realized_revenue,
+        realized_cogs: bData.realized_cogs,
+        realized_profit: bData.realized_profit,
+        status: bData.status,
+        updated_at: serverTimestamp()
+      });
     }
 
     // 4. Daily summary — date-keyed, no stale counter problem
@@ -1617,6 +1664,7 @@ function _showConfirmation(container, { saleId, total, cartArr, payMode, paySpli
   }
 
   _unsubInv?.(); // stop inventory listener — no longer needed
+  _unsubBatches?.();
   const fmt = v => `${CURRENCY}${v.toLocaleString(LOCALE, { minimumFractionDigits: 2 })}`;
 
   container.innerHTML = `

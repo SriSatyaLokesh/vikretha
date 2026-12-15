@@ -32,7 +32,7 @@ async function _fetchAndRenderStats(container) {
 
   // -- Read 30 daily_summary docs (7 for weekly chart + 30 for trend chart) --
   const dayMap = {};
-  let todayRev = 0, todayCt = 0, todayProfit = 0, weekRev = 0, weekCt = 0;
+  let todayRev = 0, todayCt = 0, todayProfit = 0, todayBatchCost = 0, todayBatchCt = 0, weekRev = 0, weekCt = 0;
   const todayKey = now.toISOString().slice(0, 10);
 
   const dayPromises = [];
@@ -40,7 +40,7 @@ async function _fetchAndRenderStats(container) {
     const d = new Date(now);
     d.setDate(d.getDate() - i);
     const key = d.toISOString().slice(0, 10);
-    dayMap[key] = { revenue: 0, count: 0, profit: 0 };
+    dayMap[key] = { revenue: 0, count: 0, profit: 0, batch_cost: 0, batch_count: 0 };
     dayPromises.push(
       getDoc(doc(db, 'shops', SHOP_ID, 'daily_summary', key))
         .then(snap => {
@@ -49,6 +49,8 @@ async function _fetchAndRenderStats(container) {
             dayMap[key].revenue = data.revenue || 0;
             dayMap[key].count   = data.count || 0;
             dayMap[key].profit  = data.gross_profit || 0;
+            dayMap[key].batch_cost  = data.batch_cost || 0;
+            dayMap[key].batch_count = data.batch_count || 0;
           }
         })
     );
@@ -61,9 +63,11 @@ async function _fetchAndRenderStats(container) {
     weekRev += dayMap[key].revenue;
     weekCt  += dayMap[key].count;
     if (key === todayKey) {
-      todayRev    = dayMap[key].revenue;
-      todayCt     = dayMap[key].count;
-      todayProfit = dayMap[key].profit;
+      todayRev       = dayMap[key].revenue;
+      todayCt        = dayMap[key].count;
+      todayProfit    = dayMap[key].profit;
+      todayBatchCost = dayMap[key].batch_cost;
+      todayBatchCt   = dayMap[key].batch_count;
     }
   }
 
@@ -106,6 +110,38 @@ async function _fetchAndRenderStats(container) {
       monthProfitEl.style.display = 'block';
     } else {
       monthProfitEl.style.display = 'none';
+    }
+  }
+
+  // -- Fetch today's batches for realized & projected batch profit --
+  let todayBatchRealizedProfit = 0;
+  let todayBatchProjProfit = 0;
+  let todayBatchDocsCount = 0;
+  let todayBatchDocsCost = 0;
+  try {
+    const bSnap = await getDocs(
+      query(collection(db, 'shops', SHOP_ID, 'batches'), where('date', '==', todayKey))
+    );
+    bSnap.forEach(d => {
+      const b = d.data();
+      todayBatchDocsCount += 1;
+      todayBatchDocsCost += Number(b.total_cost || 0);
+      todayBatchRealizedProfit += Number(b.realized_profit || 0);
+      todayBatchProjProfit += Number(b.projected_profit || 0);
+    });
+  } catch (e) { console.warn('[Dashboard] today batches read failed', e); }
+
+  const displayBatchCost = todayBatchDocsCount > 0 ? todayBatchDocsCost : todayBatchCost;
+  const displayBatchCt   = todayBatchDocsCount > 0 ? todayBatchDocsCount : todayBatchCt;
+  _setSlot(container, 'dash-batch-cost', fmt(displayBatchCost));
+  _setSlot(container, 'dash-batch-ct', displayBatchCt + ' batch' + (displayBatchCt !== 1 ? 'es' : ''));
+  const batchProfitEl = container.querySelector('#dash-batch-profit');
+  if (batchProfitEl) {
+    if (displayBatchCt > 0) {
+      batchProfitEl.textContent = `Earned: ${fmt(todayBatchRealizedProfit)} · Proj: ${fmt(todayBatchProjProfit)}`;
+      batchProfitEl.style.display = 'block';
+    } else {
+      batchProfitEl.style.display = 'none';
     }
   }
 
@@ -268,6 +304,15 @@ export function render(container) {
           <div id="dash-month-ct" class="stat-card-sub">--</div>
           <div id="dash-month-profit" class="stat-card-sub" style="font-weight:600;color:var(--success);margin-top:2px;display:none;"></div>
         </div>
+        <div class="stat-card" id="dash-batch-card" role="button" tabindex="0" style="cursor:pointer;" title="View purchase batches">
+          <div class="stat-card-icon stat-card-icon-orange">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
+          </div>
+          <div class="stat-card-label">Today's Batch Cost</div>
+          <div id="dash-batch-cost" class="stat-card-value">--</div>
+          <div id="dash-batch-ct" class="stat-card-sub">--</div>
+          <div id="dash-batch-profit" class="stat-card-sub" style="font-weight:600;color:var(--success);margin-top:2px;display:none;"></div>
+        </div>
       </div>
 
       <!-- Sales trend charts (7-day + 30-day) -->
@@ -324,6 +369,15 @@ export function render(container) {
   card.addEventListener('keydown', e => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goToSale(); }
   });
+
+  const batchCard = container.querySelector('#dash-batch-card');
+  if (batchCard) {
+    const goToBatches = () => { window.location.hash = '#/reports/batches'; };
+    batchCard.addEventListener('click', goToBatches);
+    batchCard.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goToBatches(); }
+    });
+  }
 
   // Monthly report: build picker + load current month
   _buildMonthOptions(container.querySelector('#dash-month-picker'));

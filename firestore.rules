@@ -146,6 +146,34 @@ service cloud.firestore {
       allow read, write: if isAuthorized(shopId);
     }
 
+    // ── batches (stock purchase batches + realized profit tracking) ───────────
+
+    match /shops/{shopId}/batches/{batchId} {
+      allow read: if isAuthorized(shopId);
+
+      // Owners and admins can create, fully edit, or delete purchase batches
+      allow create: if isOwnerOrAdmin(shopId)
+        && request.resource.data.keys().hasAll(['batch_id', 'date', 'total_cost', 'total_qty', 'items'])
+        && request.resource.data.total_cost >= 0
+        && request.resource.data.total_qty >= 0;
+
+      allow delete: if isOwnerOrAdmin(shopId);
+
+      allow update: if isOwnerOrAdmin(shopId)
+        && request.resource.data.total_cost >= 0
+        && request.resource.data.total_qty >= 0;
+
+      // Cashiers can update sale-tracking counters during checkout
+      // while keeping immutable batch header fields unchanged.
+      allow update: if isAuthorized(shopId)
+        && request.resource.data.batch_id == resource.data.batch_id
+        && request.resource.data.date == resource.data.date
+        && request.resource.data.total_cost == resource.data.total_cost
+        && request.resource.data.total_qty == resource.data.total_qty
+        && request.resource.data.sold_qty is number
+        && request.resource.data.sold_qty >= 0;
+    }
+
     // ── summary (legacy — kept for backward compat during migration) ──────────
 
     match /shops/{shopId}/summary/{docId} {
