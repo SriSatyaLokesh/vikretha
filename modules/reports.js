@@ -7,10 +7,13 @@
 import { db, auth } from '../lib/firebase-init.js';
 import {
   collection, doc, query, orderBy, where, limit, startAfter,
-  getDocs, getDoc, updateDoc, serverTimestamp, Timestamp
+  getDocs, getDoc, updateDoc, serverTimestamp, Timestamp,
+  writeBatch, increment
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
+import { createModalShell } from '../lib/modal.js';
+import { computeBatchTotals } from '../lib/costing.js';
 
 // ── Module state ──────────────────────────────────────────────────────────────
 let _allDocs  = [];   // loaded QueryDocumentSnapshots
@@ -107,6 +110,7 @@ function _switchTab(tab, container) {
   const salesPane = container.querySelector('.reports-list-wrap');
   const salesPagn = container.querySelector('#rpt-pagination');
   const custPane  = container.querySelector('#rpt-customers-pane');
+  const batchPane = container.querySelector('#rpt-batches-pane');
   const filterBar   = container.querySelector('.rpt-toolbar');
   const filterPanel = container.querySelector('#rpt-filter-panel');
   const activeChips = container.querySelector('#rpt-active-chips');
@@ -114,11 +118,13 @@ function _switchTab(tab, container) {
   if (salesPane)   salesPane.style.display   = tab === 'sales' ? '' : 'none';
   if (salesPagn)   salesPagn.style.display   = tab === 'sales' ? '' : 'none';
   if (custPane)    custPane.style.display    = tab === 'customers' ? '' : 'none';
+  if (batchPane)   batchPane.style.display   = tab === 'batches' ? '' : 'none';
   if (filterBar)   filterBar.style.display   = tab === 'sales' ? '' : 'none';
   if (filterPanel) filterPanel.style.display = tab === 'sales' ? '' : 'none';
   if (activeChips) activeChips.style.display = tab === 'sales' ? '' : 'none';
   if (statsBar)    statsBar.style.display    = tab === 'sales' ? '' : 'none';
   if (tab === 'customers') _loadAllCustomers(container);
+  if (tab === 'batches') _loadBatches(container);
 }
 
 // ── Firestore query helpers ───────────────────────────────────────────────────
@@ -1248,6 +1254,8 @@ export async function render(container, routeParam = null) {
                 role="tab" aria-selected="true" data-tab="sales">Sales</button>
         <button class="rpt-tab" id="rpt-tab-customers"
                 role="tab" aria-selected="false" data-tab="customers">Customers</button>
+        <button class="rpt-tab" id="rpt-tab-batches"
+                role="tab" aria-selected="false" data-tab="batches">Batches</button>
       </div>
 
       <!-- Filter toolbar: search + toggle -->
@@ -1385,6 +1393,19 @@ export async function render(container, routeParam = null) {
                  aria-label="Customer phone number">
         </div>
         <div id="rpt-cust-result"></div>
+      </div>
+
+      <!-- Batches pane -->
+      <div id="rpt-batches-pane" style="display:none">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input type="date" id="rpt-batch-date" value="${new Date().toISOString().slice(0, 10)}"
+                 style="height:36px;padding:0 10px;border:1.5px solid var(--border);border-radius:var(--border-radius);font:inherit;font-size:0.85rem;background:var(--bg-surface);color:var(--text-primary);"
+                 aria-label="Filter batches by date">
+          <button type="button" id="rpt-batch-today-btn" class="btn btn-secondary btn-sm">Today</button>
+          <button type="button" id="rpt-batch-all-btn" class="btn btn-ghost btn-sm">All Dates</button>
+        </div>
+        <div id="rpt-batch-summary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px;"></div>
+        <div id="rpt-batch-list"></div>
       </div>
 
       <!-- Detail panel (hidden until row clicked) -->
@@ -1548,9 +1569,24 @@ export async function render(container, routeParam = null) {
   // Tab bar clicks -> update hash; router re-renders with correct routeParam
   container.querySelectorAll('.rpt-tab').forEach(btn => {
     btn.addEventListener('click', () => {
-      if (btn.dataset.tab === 'sales')     window.location.hash = '#/reports';
+      if (btn.dataset.tab === 'sales')          window.location.hash = '#/reports';
       else if (btn.dataset.tab === 'customers') window.location.hash = '#/reports/customers';
+      else if (btn.dataset.tab === 'batches')   window.location.hash = '#/reports/batches';
     });
+  });
+
+  // Batch date filter listeners
+  const batchDateEl = container.querySelector('#rpt-batch-date');
+  const batchTodayBtn = container.querySelector('#rpt-batch-today-btn');
+  const batchAllBtn = container.querySelector('#rpt-batch-all-btn');
+  if (batchDateEl) batchDateEl.addEventListener('change', () => _loadBatches(container));
+  if (batchTodayBtn) batchTodayBtn.addEventListener('click', () => {
+    if (batchDateEl) batchDateEl.value = new Date().toISOString().slice(0, 10);
+    _loadBatches(container);
+  });
+  if (batchAllBtn) batchAllBtn.addEventListener('click', () => {
+    if (batchDateEl) batchDateEl.value = '';
+    _loadBatches(container);
   });
 
   // Customer phone/name input — filter loaded customers client-side
@@ -1564,7 +1600,9 @@ export async function render(container, routeParam = null) {
 
   // ── Initial load ──────────────────────────────────────────────────────────
 
-  if (routeParam === 'customers') {
+  if (routeParam === 'batches') {
+    _switchTab('batches', container);
+  } else if (routeParam === 'customers') {
     _switchTab('customers', container);
     // load list — _switchTab calls _loadAllCustomers
   } else if (routeParam && routeParam.startsWith('customers/')) {
@@ -1586,6 +1624,331 @@ export async function render(container, routeParam = null) {
     }
   } else {
     await _loadSales(true);
+  }
+}
+
+// ── Purchase Batches Tab ──────────────────────────────────────────────────────
+
+async function _loadBatches(container) {
+  const listEl = container.querySelector('#rpt-batch-list');
+  const summaryEl = container.querySelector('#rpt-batch-summary');
+  const dateVal = container.querySelector('#rpt-batch-date')?.value || '';
+  if (!listEl || !summaryEl) return;
+
+  listEl.innerHTML = '<div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading batches...</div>';
+
+  try {
+    const batchesColl = collection(db, 'shops', SHOP_ID, 'batches');
+    const q = dateVal
+      ? query(batchesColl, where('date', '==', dateVal))
+      : query(batchesColl, orderBy('date', 'desc'), limit(50));
+
+    const snap = await getDocs(q);
+    const batches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+
+    let totalCost = 0;
+    let totalRealizedProfit = 0;
+    let totalProjectedProfit = 0;
+    let remainingStockVal = 0;
+
+    for (const b of batches) {
+      totalCost += Number(b.total_cost || 0);
+      totalRealizedProfit += Number(b.realized_profit || 0);
+      totalProjectedProfit += Number(b.projected_profit || 0);
+      for (const it of (b.items || [])) {
+        const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+        remainingStockVal += rem * Number(it.unit_cost || 0);
+      }
+    }
+
+    summaryEl.innerHTML = `
+      <div class="stat-card" style="padding:12px;">
+        <div class="stat-card-label">Total Batch Cost</div>
+        <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(totalCost))}</div>
+        <div class="stat-card-sub">${batches.length} batch${batches.length !== 1 ? 'es' : ''}</div>
+      </div>
+      <div class="stat-card" style="padding:12px;">
+        <div class="stat-card-label">Earned Profit</div>
+        <div class="stat-card-value" style="font-size:1.15rem;color:${totalRealizedProfit >= 0 ? 'var(--success)' : 'var(--danger)'};">${escapeHtml(_fmt(totalRealizedProfit))}</div>
+        <div class="stat-card-sub">From sold units</div>
+      </div>
+      <div class="stat-card" style="padding:12px;">
+        <div class="stat-card-label">Projected Profit</div>
+        <div class="stat-card-value" style="font-size:1.15rem;color:var(--theme-color);">${escapeHtml(_fmt(totalProjectedProfit))}</div>
+        <div class="stat-card-sub">If 100% sold</div>
+      </div>
+      <div class="stat-card" style="padding:12px;">
+        <div class="stat-card-label">Remaining Cost</div>
+        <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(remainingStockVal))}</div>
+        <div class="stat-card-sub">Unsold stock</div>
+      </div>
+    `;
+
+    if (batches.length === 0) {
+      listEl.innerHTML = `<p class="rpt-cust-empty">No purchase batches found${dateVal ? ` for ${escapeHtml(dateVal)}` : ''}. Use <strong>+ New Batch</strong> in Inventory to record stock purchases.</p>`;
+      return;
+    }
+
+    listEl.innerHTML = batches.map(b => {
+      const isSoldOut = b.status === 'sold_out';
+      const statusBadge = isSoldOut
+        ? `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--success-bg,rgba(34,197,94,0.12));color:var(--success);">Sold Out</span>`
+        : `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--theme-tint,rgba(249,115,22,0.12));color:var(--theme-color);">Open</span>`;
+
+      const rowsHtml = (b.items || []).map(it => {
+        const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+        return `
+          <tr>
+            <td>${escapeHtml(it.name || '—')}</td>
+            <td class="rpt-cell-right">${Number(it.qty_bought || 0)}</td>
+            <td class="rpt-cell-right">${Number(it.qty_sold || 0)}</td>
+            <td class="rpt-cell-right">${rem}</td>
+            <td class="rpt-cell-right">${escapeHtml(_fmt(it.unit_cost || 0))}</td>
+            <td class="rpt-cell-right" style="color:var(--success);font-weight:600;">${escapeHtml(_fmt(it.realized_profit || 0))}</td>
+          </tr>
+        `;
+      }).join('');
+
+      return `
+        <details class="card" style="margin-bottom:10px;padding:12px 14px;" open>
+          <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:0.95rem;">${escapeHtml(b.label || b.batch_id || b.id)}</strong>
+              <span style="font-size:0.78rem;color:var(--text-muted);margin-left:6px;">${escapeHtml(b.date || '')}</span>
+              <span style="margin-left:6px;">${statusBadge}</span>
+            </div>
+            <div style="display:flex;gap:14px;font-size:0.84rem;flex-wrap:wrap;align-items:center;">
+              <span>Cost: <strong>${escapeHtml(_fmt(b.total_cost || 0))}</strong></span>
+              <span>Earned: <strong style="color:var(--success);">${escapeHtml(_fmt(b.realized_profit || 0))}</strong></span>
+              <span>Proj: <strong>${escapeHtml(_fmt(b.projected_profit || 0))}</strong></span>
+              <span style="color:var(--text-muted);">Sold ${Number(b.sold_qty || 0)}/${Number(b.total_qty || 0)}</span>
+              ${!isSoldOut ? `<button type="button" class="btn btn-secondary btn-sm rpt-tag-batch-btn" data-tag-batch="${escapeHtml(b.id)}" style="padding:3px 10px;font-size:0.75rem;">+ Tag Items</button>` : ''}
+            </div>
+          </summary>
+          <div style="overflow-x:auto;margin-top:10px;">
+            ${(b.items || []).length === 0
+              ? `<p style="font-size:0.82rem;color:var(--text-muted);margin:4px 0 0;">No items in this batch yet — click <strong>+ Tag Items</strong> or add items in Inventory.</p>`
+              : `<table class="inv-table" style="font-size:0.82rem;table-layout:fixed;width:100%;">
+                  <colgroup>
+                    <col style="width:35%;">
+                    <col style="width:11%;">
+                    <col style="width:11%;">
+                    <col style="width:11%;">
+                    <col style="width:16%;">
+                    <col style="width:16%;">
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th style="text-align:left;">Item</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Bought</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Sold</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Left</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Unit Cost</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Earned Profit</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>`}
+          </div>
+        </details>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.rpt-tag-batch-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const batchDoc = batches.find(x => x.id === btn.dataset.tagBatch);
+        if (batchDoc) _showTagItemsToBatchModal(batchDoc, container);
+      });
+    });
+  } catch (err) {
+    console.error('[Reports] Failed to load batches', err);
+    listEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Failed to load batches. Please try again.</p>';
+  }
+}
+
+async function _showTagItemsToBatchModal(batchDoc, container) {
+  const { sheet, close: _close } = createModalShell({
+    title: `Tag Items → ${batchDoc.label || batchDoc.batch_id || batchDoc.id}`,
+    maxWidth: '580px'
+  });
+
+  const body = document.createElement('div');
+  body.innerHTML = '<div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading inventory items...</div>';
+  sheet.appendChild(body);
+
+  try {
+    const [invSnap, openBatchesSnap] = await Promise.all([
+      getDocs(collection(db, 'shops', SHOP_ID, 'inventory')),
+      getDocs(query(collection(db, 'shops', SHOP_ID, 'batches'), where('status', '==', 'open')))
+    ]);
+    const allItems = invSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+    const allocatedByItem = new Map();
+    openBatchesSnap.forEach(d => {
+      const b = d.data();
+      for (const bi of (b.items || [])) {
+        const rem = Number(bi.qty_remaining != null ? bi.qty_remaining : (Number(bi.qty_bought || 0) - Number(bi.qty_sold || 0)));
+        if (rem > 0 && bi.item_id) {
+          allocatedByItem.set(bi.item_id, (allocatedByItem.get(bi.item_id) || 0) + rem);
+        }
+      }
+    });
+
+    const existingIds = new Set((batchDoc.items || []).map(it => it.item_id));
+    let showAll = false;
+    let searchQ = '';
+
+    body.innerHTML = `
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+        <input id="tag-search" type="search" placeholder="Search items..." style="flex:1;min-width:160px;height:36px;padding:0 10px;border:1.5px solid var(--border);border-radius:var(--border-radius);font:inherit;font-size:0.85rem;background:var(--bg-surface);color:var(--text-primary);">
+        <label style="font-size:0.78rem;color:var(--text-secondary);display:flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="tag-show-all" style="accent-color:var(--theme-color);">
+          Show already-tagged items
+        </label>
+      </div>
+      <div id="tag-items-list" style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:12px;"></div>
+      <div id="tag-err" style="color:var(--danger);font-size:0.84rem;margin-bottom:8px;display:none;"></div>
+      <button type="button" id="tag-save-btn" class="btn btn-primary btn-full">Tag Selected Items to Batch</button>
+    `;
+
+    const listWrap = body.querySelector('#tag-items-list');
+    const errEl = body.querySelector('#tag-err');
+    const saveBtn = body.querySelector('#tag-save-btn');
+    const selectedMap = new Map(); // itemId -> { item, qty, unitCost }
+
+    const renderRows = () => {
+      const filtered = allItems.filter(it => {
+        if (existingIds.has(it.id)) return false;
+        if (!showAll && it.batch_id) return false;
+        if (searchQ && !String(it.name || '').toLowerCase().includes(searchQ.toLowerCase())) return false;
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listWrap.innerHTML = '<p style="font-size:0.84rem;color:var(--text-muted);text-align:center;padding:16px 0;">No untagged items found.</p>';
+        return;
+      }
+
+      listWrap.innerHTML = filtered.map(it => {
+        const checked = selectedMap.has(it.id);
+        const sel = selectedMap.get(it.id);
+        const stock = Number(it.stock || 0);
+        const allocated = allocatedByItem.get(it.id) || 0;
+        const unallocated = Math.max(0, stock - allocated);
+        const qtyVal = sel ? sel.qty : (unallocated > 0 ? unallocated : stock);
+        const costVal = sel ? sel.unitCost : Number(it.purchase_price || 0);
+        return `
+          <div class="tag-item-row" data-id="${escapeHtml(it.id)}" style="display:grid;grid-template-columns:auto 1fr 75px 90px;gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);">
+            <input type="checkbox" class="tag-cb" ${checked ? 'checked' : ''} style="accent-color:var(--theme-color);width:16px;height:16px;">
+            <div style="min-width:0;">
+              <div style="font-size:0.86rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.name || '')}</div>
+              <div style="font-size:0.72rem;color:var(--text-muted);">Stock: ${stock} · Allocated: ${allocated}/${stock} · Sell: ${escapeHtml(_fmt(it.price || 0))}</div>
+            </div>
+            <input type="number" class="tag-qty" min="1" value="${qtyVal}" title="Qty" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">
+            <input type="number" class="tag-cost" min="0" step="0.01" value="${costVal}" title="Unit Cost" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">
+          </div>
+        `;
+      }).join('');
+
+      listWrap.querySelectorAll('.tag-item-row').forEach(row => {
+        const id = row.dataset.id;
+        const item = allItems.find(x => x.id === id);
+        const cb = row.querySelector('.tag-cb');
+        const qtyEl = row.querySelector('.tag-qty');
+        const costEl = row.querySelector('.tag-cost');
+
+        const sync = () => {
+          if (cb.checked) {
+            selectedMap.set(id, {
+              item,
+              qty: parseInt(qtyEl.value, 10) || 0,
+              unitCost: parseFloat(costEl.value) || 0
+            });
+          } else {
+            selectedMap.delete(id);
+          }
+        };
+        cb.addEventListener('change', sync);
+        qtyEl.addEventListener('input', sync);
+        costEl.addEventListener('input', sync);
+      });
+    };
+
+    renderRows();
+    body.querySelector('#tag-search').addEventListener('input', e => { searchQ = e.target.value; renderRows(); });
+    body.querySelector('#tag-show-all').addEventListener('change', e => { showAll = e.target.checked; renderRows(); });
+
+    saveBtn.addEventListener('click', async () => {
+      errEl.style.display = 'none';
+      const chosen = [...selectedMap.values()].filter(x => x.qty > 0);
+      if (chosen.length === 0) {
+        errEl.textContent = 'Select at least one item with Qty > 0.';
+        errEl.style.display = 'block';
+        return;
+      }
+
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Tagging...';
+      try {
+        const updatedItems = Array.isArray(batchDoc.items) ? batchDoc.items.map(x => ({ ...x })) : [];
+        let addedCost = 0;
+        const wb = writeBatch(db);
+
+        for (const { item, qty, unitCost } of chosen) {
+          const uc = Math.round(unitCost * 100) / 100;
+          const lc = Math.round(qty * uc * 100) / 100;
+          addedCost += lc;
+          updatedItems.push({
+            item_id: item.id,
+            name: item.name,
+            size_key: null,
+            qty_bought: qty,
+            qty_sold: 0,
+            qty_remaining: qty,
+            unit_cost: uc,
+            line_cost: lc,
+            selling_price_at_purchase: Math.round(Number(item.price || 0) * 100) / 100,
+            realized_revenue: 0,
+            realized_profit: 0
+          });
+          wb.update(doc(db, 'shops', SHOP_ID, 'inventory', item.id), { batch_id: batchDoc.id });
+        }
+
+        const totals = computeBatchTotals(updatedItems);
+        wb.update(doc(db, 'shops', SHOP_ID, 'batches', batchDoc.id), {
+          items: updatedItems,
+          total_qty: totals.total_qty,
+          total_cost: totals.total_cost,
+          projected_revenue: totals.projected_revenue,
+          projected_profit: totals.projected_profit,
+          status: 'open',
+          updated_at: serverTimestamp()
+        });
+
+        if (addedCost > 0 && batchDoc.date) {
+          wb.set(doc(db, 'shops', SHOP_ID, 'daily_summary', batchDoc.date), {
+            date: batchDoc.date,
+            batch_cost: increment(Math.round(addedCost * 100) / 100),
+            last_updated: serverTimestamp()
+          }, { merge: true });
+        }
+
+        await wb.commit();
+        toast.success(`Tagged ${chosen.length} item${chosen.length !== 1 ? 's' : ''} to batch!`);
+        _close(true);
+        _loadBatches(container);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.style.display = 'block';
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Tag Selected Items to Batch';
+      }
+    });
+  } catch (err) {
+    body.innerHTML = `<p class="rpt-cust-empty rpt-cust-error">Failed to load inventory: ${escapeHtml(err.message)}</p>`;
   }
 }
 

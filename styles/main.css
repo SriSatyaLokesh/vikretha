@@ -1483,6 +1483,7 @@ button.sync-badge:disabled { cursor: default; opacity: 0.6; }
 
 .rpt-cell-center { text-align:center; }
 .rpt-cell-right  { text-align:right; font-variant-numeric:tabular-nums; }
+.inv-table th.rpt-cell-right { text-align:right; }
 .rpt-cell-bold   { font-weight:600; font-variant-numeric:tabular-nums; }
 
 .rpt-subtotal-row td { color:var(--text-secondary); font-size:0.84rem; border-bottom:none; padding-top:12px; }
