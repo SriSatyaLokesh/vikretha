@@ -13,6 +13,7 @@ import { SHOP_ID, CURRENCY } from '../shop.config.js';
 import { createModalShell } from '../lib/modal.js';
 import { toast } from '../lib/toast.js';
 import { computeWAC, calculateUnitMargin, isBarcodeDuplicate, applyGst, computeBatchTotals } from '../lib/costing.js';
+import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // ── Module State ──────────────────────────────────────────────
 let _items        = [];
@@ -24,6 +25,7 @@ let _unsubBatches = null;
 let _typeFilter   = '';
 let _brandFilter = '';
 let _gstConfig    = { purchaseGstPct: 5, sellingGstPct: 5 };
+let _rbac         = null;
 
 // ── XSS Safety ────────────────────────────────────────────────
 function escapeHtml(s) {
@@ -41,7 +43,7 @@ const isLow = it => {
 };
 
 // ── Entry Point ───────────────────────────────────────────────
-export function render(container) {
+export async function render(container) {
   _unsub?.();
   _unsubBatches?.();
   _items        = [];
@@ -50,6 +52,10 @@ export function render(container) {
   _search       = '';
   _typeFilter   = '';
   _brandFilter = '';
+  _rbac         = await getCurrentRBAC();
+
+  const canEdit    = can(_rbac, 'inventory.edit');
+  const canBatches = can(_rbac, 'batches.manage');
 
   container.innerHTML = `
     <div id="inv-screen">
@@ -68,8 +74,8 @@ export function render(container) {
           <button id="sort-name" class="active">Name</button>
           <button id="sort-low">Low Stock</button>
         </div>
-        <button id="inv-new-batch-btn" class="btn btn-secondary btn-sm">📦 + New Batch</button>
-        <button id="inv-add-fab" class="btn btn-primary btn-sm">+ Add Item</button>
+        ${canBatches ? '<button id="inv-new-batch-btn" class="btn btn-secondary btn-sm">📦 + New Batch</button>' : ''}
+        ${canEdit ? '<button id="inv-add-fab" class="btn btn-primary btn-sm">+ Add Item</button>' : ''}
       </div>
       <div id="inv-filter-row" class="billing-filter-row" style="margin-bottom:12px;">
         <select id="inv-type-filter" class="billing-filter-select" aria-label="Filter by type">
@@ -117,7 +123,7 @@ export function render(container) {
     sortName.classList.remove('active');
     _renderList(container);
   });
-  fab.addEventListener('click', () => _showAddModal(container));
+  if (fab) fab.addEventListener('click', () => _showAddModal(container));
   const newBatchBtn = container.querySelector('#inv-new-batch-btn');
   if (newBatchBtn) newBatchBtn.addEventListener('click', () => _showNewBatchModal());
 
@@ -126,18 +132,20 @@ export function render(container) {
   typeFilterEl.addEventListener('change', () => { _typeFilter = typeFilterEl.value; _renderList(container); });
   brandFilterEl.addEventListener('change', () => { _brandFilter = brandFilterEl.value; _renderList(container); });
 
-  const attachClick = id => {
-    const el = container.querySelector(id);
-    if (!el) return;
-    el.addEventListener('click', e => {
-      const row = e.target.closest('[data-item-id]');
-      if (!row) return;
-      const item = _items.find(it => it.id === row.dataset.itemId);
-      if (item) _showEditModal(container, item);
-    });
-  };
-  attachClick('#inv-table-body');
-  attachClick('#inv-mobile-list');
+  if (canEdit) {
+    const attachClick = id => {
+      const el = container.querySelector(id);
+      if (!el) return;
+      el.addEventListener('click', e => {
+        const row = e.target.closest('[data-item-id]');
+        if (!row) return;
+        const item = _items.find(it => it.id === row.dataset.itemId);
+        if (item) _showEditModal(container, item);
+      });
+    };
+    attachClick('#inv-table-body');
+    attachClick('#inv-mobile-list');
+  }
 
   _unsub = onSnapshot(
     collection(db, 'shops', SHOP_ID, 'inventory'),
@@ -147,20 +155,22 @@ export function render(container) {
     }
   );
 
-  _unsubBatches = onSnapshot(
-    collection(db, 'shops', SHOP_ID, 'batches'),
-    snapshot => {
-      _batches = snapshot.docs
-        .map(d => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => {
-          const da = String(b.date || '').localeCompare(String(a.date || ''));
-          if (da !== 0) return da;
-          const ta = a.created_at?.toMillis ? a.created_at.toMillis() : (a.created_at?.seconds ? a.created_at.seconds * 1000 : 0);
-          const tb = b.created_at?.toMillis ? b.created_at.toMillis() : (b.created_at?.seconds ? b.created_at.seconds * 1000 : 0);
-          return tb - ta;
-        });
-    }
-  );
+  if (canBatches) {
+    _unsubBatches = onSnapshot(
+      collection(db, 'shops', SHOP_ID, 'batches'),
+      snapshot => {
+        _batches = snapshot.docs
+          .map(d => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => {
+            const da = String(b.date || '').localeCompare(String(a.date || ''));
+            if (da !== 0) return da;
+            const ta = a.created_at?.toMillis ? a.created_at.toMillis() : (a.created_at?.seconds ? a.created_at.seconds * 1000 : 0);
+            const tb = b.created_at?.toMillis ? b.created_at.toMillis() : (b.created_at?.seconds ? b.created_at.seconds * 1000 : 0);
+            return tb - ta;
+          });
+      }
+    );
+  }
 
   // Load configured GST defaults (non-blocking, falls back to 5%)
   getDoc(doc(db, 'shops', SHOP_ID, 'config', 'main')).then(snap => {
@@ -219,14 +229,16 @@ function _renderList(container) {
   if (_items.length === 0) { tableBody.innerHTML = `<tr><td colspan="7">${emptyHtml}</td></tr>`; mobileList.innerHTML = emptyHtml; return; }
   if (list.length === 0)   { tableBody.innerHTML = `<tr><td colspan="7">${noMatchHtml}</td></tr>`; mobileList.innerHTML = noMatchHtml; return; }
 
-  const fmtPrice = p => `${CURRENCY}${parseFloat(p ?? 0).toFixed(2)}`;
+  const fmtPrice   = p => `${CURRENCY}${parseFloat(p ?? 0).toFixed(2)}`;
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const canEdit    = can(_rbac, 'inventory.edit');
 
   tableBody.innerHTML = list.map(item => {
     const low = isLow(item);
     const lowBadge = low ? '<span class="badge badge-red" style="margin-left:6px;">Low</span>' : '';
     const barcodeBadge = item.barcode ? `<div style="font-size:0.75rem;color:var(--text-muted);font-family:monospace;margin-top:2px;">🏷️ ${escapeHtml(item.barcode)}</div>` : '';
     let costDisplay = '';
-    if (item.purchase_price != null && Number(item.purchase_price) >= 0) {
+    if (canSeeCost && item.purchase_price != null && Number(item.purchase_price) >= 0) {
       const { marginPct } = calculateUnitMargin(item.price, item.purchase_price);
       costDisplay = `<div style="font-size:0.72rem;color:var(--text-muted);">Cost: ${fmtPrice(item.purchase_price)} <span style="color:var(--success);font-weight:600;">(${marginPct}%)</span></div>`;
     }
@@ -249,14 +261,14 @@ function _renderList(container) {
     } else {
       stockDisplay = escapeHtml(String(item.stock ?? 0));
     }
-    return `<tr data-item-id="${escapeHtml(item.id)}" style="cursor:pointer;">
+    return `<tr data-item-id="${escapeHtml(item.id)}" style="${canEdit ? 'cursor:pointer;' : ''}">
       <td class="cell-name">${escapeHtml(item.name)}${lowBadge}${barcodeBadge}</td>
       <td>${escapeHtml(item.type   ?? '')}</td>
       <td>${escapeHtml(item.brand ?? '')}</td>
       <td style="font-variant-numeric:tabular-nums;">${stockDisplay}${variantBadge}</td>
       <td style="font-variant-numeric:tabular-nums;">${fmtPrice(item.price)}${costDisplay}</td>
       <td>${escapeHtml(item.unit ?? '')}</td>
-      <td class="cell-actions"><button class="btn btn-ghost btn-sm">Edit</button></td>
+      <td class="cell-actions">${canEdit ? '<button class="btn btn-ghost btn-sm">Edit</button>' : ''}</td>
     </tr>`;
   }).join('');
 
@@ -264,7 +276,7 @@ function _renderList(container) {
     const low = isLow(item);
     const barcodeBadge = item.barcode ? `<div style="font-size:0.75rem;color:var(--text-muted);font-family:monospace;margin-top:2px;">🏷️ ${escapeHtml(item.barcode)}</div>` : '';
     let costDisplay = '';
-    if (item.purchase_price != null && Number(item.purchase_price) >= 0) {
+    if (canSeeCost && item.purchase_price != null && Number(item.purchase_price) >= 0) {
       const { marginPct } = calculateUnitMargin(item.price, item.purchase_price);
       costDisplay = ` · Cost: ${fmtPrice(item.purchase_price)} (${marginPct}%)`;
     }
@@ -527,6 +539,8 @@ function _appendSizeSubRow(list, { size = '', qty = 0 } = {}) {
 
 // ── Custom piece/sizes modal ──────────────────────────────────
 function _showPieceModal(container, titleText, item, onSave, onDelete) {
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const canBatches = can(_rbac, 'batches.manage');
   const { sheet, close: _close } = createModalShell({ title: titleText, size: 'lg' });
   const form = document.createElement('form');
   form.className = 'modal-body';
@@ -728,7 +742,7 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   qtyWrap.appendChild(qtyLbl);
   qtyWrap.appendChild(qtyInput);
 
-  // Restock Assistant (Edit mode)
+  // Restock Assistant (Edit mode — requires cost_price.view because it computes WAC)
   let restockBox = null;
   let restockBtn = null;
   let addQtyEl = null;
@@ -738,7 +752,7 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   let logBatchCb = null;
   let pendingRestock = null;
 
-  if (item) {
+  if (item && canSeeCost) {
     restockBtn = document.createElement('button');
     restockBtn.type = 'button';
     restockBtn.className = 'btn btn-secondary btn-sm';
@@ -800,9 +814,11 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   sizesSection.appendChild(addSizeBtn);
   form.appendChild(sizesSection);
 
-  // 10. Selling Price & Purchase Cost (Side by Side)
+  // 10. Selling Price & Purchase Cost (Side by Side when cost_price.view enabled)
   const priceGridWrap = document.createElement('div');
-  priceGridWrap.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:6px;';
+  priceGridWrap.style.cssText = canSeeCost
+    ? 'display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:6px;'
+    : 'display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:14px;';
 
   const sellingGstPct  = _gstConfig.sellingGstPct;
   const purchaseGstPct = _gstConfig.purchaseGstPct;
@@ -869,13 +885,13 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   costCol.appendChild(purchaseGstPreview);
 
   priceGridWrap.appendChild(priceCol);
-  priceGridWrap.appendChild(costCol);
+  if (canSeeCost) priceGridWrap.appendChild(costCol);
   form.appendChild(priceGridWrap);
 
   const marginBadge = document.createElement('div');
   marginBadge.id = 'inv-margin-badge';
   marginBadge.style.cssText = 'font-size:0.78rem;font-weight:600;padding:4px 8px;border-radius:6px;margin-bottom:14px;display:none;';
-  form.appendChild(marginBadge);
+  if (canSeeCost) form.appendChild(marginBadge);
 
   const _getEffectiveSellingPrice = () => {
     const raw = parseFloat(priceInput.value);
@@ -911,6 +927,7 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 
   const updateMarginPreview = () => {
     updateGstPreviews();
+    if (!canSeeCost) return;
     const sp = _getEffectiveSellingPrice();
     const pp = _getEffectivePurchasePrice();
     if (sp > 0 && pp != null && pp >= 0) {
@@ -1043,7 +1060,7 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   batchRow.appendChild(quickBatchBtn);
   batchWrap.appendChild(batchLbl);
   batchWrap.appendChild(batchRow);
-  form.appendChild(batchWrap);
+  if (canBatches) form.appendChild(batchWrap);
 
   // 12. Type (with datalist)
   const typeWrap = document.createElement('div');
@@ -1234,13 +1251,21 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 
     const barcode = form.querySelector('#inv-barcode')?.value.trim() || null;
     const rawCost = parseFloat(form.querySelector('#inv-purchase-price')?.value);
-    const purchase_price = _getEffectivePurchasePrice();
+    const purchase_price = canSeeCost
+      ? _getEffectivePurchasePrice()
+      : (item?.purchase_price ?? null);
     const selling_gst_applied  = sellingGstCb.checked;
     const selling_gst_pct      = selling_gst_applied ? sellingGstPct : 0;
     const selling_base_price   = selling_gst_applied ? Math.round(rawPrice * 100) / 100 : null;
-    const purchase_gst_applied = Boolean(purchaseGstCb.checked && purchase_price != null);
-    const purchase_gst_pct     = purchase_gst_applied ? purchaseGstPct : 0;
-    const purchase_base_price  = purchase_gst_applied ? Math.round(rawCost * 100) / 100 : null;
+    const purchase_gst_applied = canSeeCost
+      ? Boolean(purchaseGstCb.checked && purchase_price != null)
+      : Boolean(item?.purchase_gst_applied);
+    const purchase_gst_pct     = canSeeCost
+      ? (purchase_gst_applied ? purchaseGstPct : 0)
+      : (item?.purchase_gst_pct ?? 0);
+    const purchase_base_price  = canSeeCost
+      ? (purchase_gst_applied ? Math.round(rawCost * 100) / 100 : null)
+      : (item?.purchase_base_price ?? null);
 
     if (barcode && isBarcodeDuplicate(_items, barcode, item?.id)) {
       errEl.textContent = `Duplicate barcode: "${barcode}" is already assigned to another item.`;
@@ -1336,7 +1361,7 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
         purchase_base_price,
         costing_method: 'wac',
         pendingRestock,
-        batch_id: batchSelect.value || null
+        batch_id: canBatches ? (batchSelect.value || null) : (item?.batch_id || null)
       });
       _close(true);
     } catch (err) {
@@ -1444,7 +1469,9 @@ function _showEditModal(container, item) {
         }]);
       }
     },
-    async () => deleteDoc(doc(db, 'shops', SHOP_ID, 'inventory', item.id))
+    can(_rbac, 'inventory.delete')
+      ? async () => deleteDoc(doc(db, 'shops', SHOP_ID, 'inventory', item.id))
+      : null
   );
 }
 
@@ -1662,6 +1689,7 @@ function _showQuickBatchModal(onCreated) {
 }
 
 function _showNewBatchModal() {
+  const canSeeCost = can(_rbac, 'cost_price.view');
 
   const { sheet, close: _close } = createModalShell({
     title: '📦 Receive Stock Batch',
@@ -1686,6 +1714,7 @@ function _showNewBatchModal() {
     <div style="font-size:0.8rem;font-weight:600;color:var(--text-secondary);margin-bottom:8px;">Batch Items</div>
     <div id="batch-rows-list" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;"></div>
     <button type="button" id="batch-add-row" class="btn btn-secondary btn-sm" style="margin-bottom:14px;">+ Add Item Row</button>
+    ${canSeeCost ? `
     <div id="batch-summary-box" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:14px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center;">
       <div>
         <div style="font-size:0.72rem;color:var(--text-muted);">Total Batch Cost</div>
@@ -1699,7 +1728,7 @@ function _showNewBatchModal() {
         <div style="font-size:0.72rem;color:var(--text-muted);">Projected Profit</div>
         <div id="batch-sum-profit" style="font-size:1rem;font-weight:700;color:var(--success);">${CURRENCY}0.00</div>
       </div>
-    </div>
+    </div>` : ''}
     <div id="batch-err" style="color:var(--danger);font-size:0.85rem;margin-bottom:10px;display:none;"></div>
     <button type="submit" id="batch-save-btn" class="btn btn-primary btn-full">Save Batch &amp; Update Stock</button>
   `;
@@ -1719,8 +1748,9 @@ function _showNewBatchModal() {
       const itemId = row.querySelector('.batch-item-sel').value;
       const sizeKey = row.querySelector('.batch-size-sel').value || null;
       const qty = parseInt(row.querySelector('.batch-qty-inp').value, 10) || 0;
-      const unitCost = parseFloat(row.querySelector('.batch-cost-inp').value);
       const inv = _items.find(it => it.id === itemId);
+      const rawCost = parseFloat(row.querySelector('.batch-cost-inp')?.value);
+      const unitCost = canSeeCost ? rawCost : Number(inv?.purchase_price || 0);
       if (inv && qty > 0 && !isNaN(unitCost) && unitCost >= 0) {
         entries.push({
           item_id: inv.id,
@@ -1736,6 +1766,7 @@ function _showNewBatchModal() {
   }
 
   function _updateSummary() {
+    if (!canSeeCost || !sumCostEl || !sumRevEl || !sumProfitEl) return;
     const entries = _collectEntries();
     const t = computeBatchTotals(entries);
     sumCostEl.textContent = CURRENCY + t.total_cost.toFixed(2);
@@ -1747,7 +1778,9 @@ function _showNewBatchModal() {
   function _addBatchRow() {
     const row = document.createElement('div');
     row.className = 'batch-item-row';
-    row.style.cssText = 'display:grid;grid-template-columns:2fr 1fr 0.9fr 1fr auto;gap:6px;align-items:center;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:8px;';
+    row.style.cssText = canSeeCost
+      ? 'display:grid;grid-template-columns:2fr 1fr 0.9fr 1fr auto;gap:6px;align-items:center;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:8px;'
+      : 'display:grid;grid-template-columns:2fr 1fr 0.9fr auto;gap:6px;align-items:center;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:8px;';
 
     const itemSel = document.createElement('select');
     itemSel.className = 'batch-item-sel';
@@ -1775,6 +1808,7 @@ function _showNewBatchModal() {
     costInp.placeholder = 'Unit Cost';
     costInp.className = 'batch-cost-inp';
     costInp.style.cssText = _inputStyle('height:36px;font-size:0.85rem;padding:0 8px;');
+    if (!canSeeCost) costInp.style.display = 'none';
 
     const rmBtn = document.createElement('button');
     rmBtn.type = 'button';
@@ -1790,7 +1824,7 @@ function _showNewBatchModal() {
     itemSel.addEventListener('change', () => {
       const inv = _items.find(it => it.id === itemSel.value);
       if (inv) {
-        if (inv.purchase_price != null && !costInp.value) {
+        if (canSeeCost && inv.purchase_price != null && !costInp.value) {
           costInp.value = inv.purchase_price;
         }
         if (inv.hasSizes && inv.sizes && Object.keys(inv.sizes).length > 0) {
@@ -1814,7 +1848,7 @@ function _showNewBatchModal() {
     row.appendChild(itemSel);
     row.appendChild(sizeSel);
     row.appendChild(qtyInp);
-    row.appendChild(costInp);
+    if (canSeeCost) row.appendChild(costInp);
     row.appendChild(rmBtn);
     rowsList.appendChild(row);
   }
@@ -1848,7 +1882,9 @@ function _showNewBatchModal() {
         _batches.unshift({ id: created.id, batch_id: created.batch_id, date: created.date, label: created.label, status: 'open', items: [] });
       }
       toast.success(entries.length > 0
-        ? `Batch saved! Total cost: ${CURRENCY}${created.totals.total_cost.toFixed(2)}`
+        ? (canSeeCost
+            ? `Batch saved! Total cost: ${CURRENCY}${created.totals.total_cost.toFixed(2)}`
+            : 'Batch saved & stock updated!')
         : `Empty batch "${label.trim()}" created! New items will auto-select it.`);
       _close(true);
     } catch (err) {

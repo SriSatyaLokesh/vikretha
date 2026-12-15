@@ -10,6 +10,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, SHOP_NAME, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
+import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // Cached SheetJS reference after first lazy load
 let _XLSX = null;
@@ -80,7 +81,48 @@ function _safeName() {
 
 // ── Export Functions ─────────────────────────────────────────────────────────
 
+function _buildSalesExportRows(snap, canSeeCost, canSeePii) {
+  const header = ['Sale ID', 'Date', 'Items', 'Qty', 'Subtotal', 'Discount', 'Total'];
+  if (canSeeCost) header.push('COGS', 'Gross Profit', 'Margin %');
+  if (canSeePii) header.push('Phone');
+
+  const rows = [header];
+  snap.forEach(docSnap => {
+    const s = docSnap.data();
+    const items     = s.items || [];
+    const dateStr   = s.timestamp ? s.timestamp.toDate().toLocaleDateString(LOCALE) : '';
+    const itemsText = items.map(i => _safeStr(i.name || i.item_id) + '\xd7' + (i.quantity || i.qty || 1)).join('; ');
+    const totalQty  = items.reduce((sum, i) => sum + (i.quantity || i.qty || 0), 0);
+    const row = [
+      _safeStr(s.saleId || s.sale_id || docSnap.id),
+      dateStr,
+      itemsText,
+      totalQty,
+      s.subtotal  || 0,
+      s.discount  || 0,
+      s.total     || 0,
+    ];
+    if (canSeeCost) {
+      row.push(
+        s.cogs != null ? s.cogs : '',
+        s.gross_profit != null ? s.gross_profit : '',
+        s.profit_margin_pct != null ? `${s.profit_margin_pct}%` : ''
+      );
+    }
+    if (canSeePii) {
+      row.push(_safeStr(s.customer_phone || ''));
+    }
+    rows.push(row);
+  });
+  return rows;
+}
+
 async function _exportSalesMonth(container, year, month) {
+  const rbac = await getCurrentRBAC();
+  if (!can(rbac, 'exports.run')) { toast.error('Export permission required.'); return; }
+  const canSeeCost = can(rbac, 'cost_price.view');
+  const canSeePii  = can(rbac, 'exports.include_pii');
+
   const btn = container.querySelector('#export-btn');
   if (btn) btn.disabled = true;
   try {
@@ -101,29 +143,7 @@ async function _exportSalesMonth(container, year, month) {
       _showProgress(container, 'Building Excel file\u2026');
     }
 
-    const rows = [
-      ['Sale ID', 'Date', 'Items', 'Qty', 'Subtotal', 'Discount', 'Total', 'COGS', 'Gross Profit', 'Margin %', 'Phone']
-    ];
-    snap.forEach(docSnap => {
-      const s = docSnap.data();
-      const items    = s.items || [];
-      const dateStr  = s.timestamp ? s.timestamp.toDate().toLocaleDateString(LOCALE) : '';
-      const itemsText = items.map(i => _safeStr(i.name || i.item_id) + '\xd7' + (i.quantity || i.qty || 1)).join('; ');
-      const totalQty = items.reduce((sum, i) => sum + (i.quantity || i.qty || 0), 0);
-      rows.push([
-        _safeStr(s.saleId || s.sale_id || docSnap.id),
-        dateStr,
-        itemsText,
-        totalQty,
-        s.subtotal  || 0,
-        s.discount  || 0,
-        s.total     || 0,
-        s.cogs != null ? s.cogs : '',
-        s.gross_profit != null ? s.gross_profit : '',
-        s.profit_margin_pct != null ? `${s.profit_margin_pct}%` : '',
-        _safeStr(s.customer_phone || '')
-      ]);
-    });
+    const rows = _buildSalesExportRows(snap, canSeeCost, canSeePii);
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -139,6 +159,11 @@ async function _exportSalesMonth(container, year, month) {
 }
 
 async function _exportSalesAll(container) {
+  const rbac = await getCurrentRBAC();
+  if (!can(rbac, 'exports.run')) { toast.error('Export permission required.'); return; }
+  const canSeeCost = can(rbac, 'cost_price.view');
+  const canSeePii  = can(rbac, 'exports.include_pii');
+
   const btn = container.querySelector('#export-btn');
   if (btn) btn.disabled = true;
   try {
@@ -155,29 +180,7 @@ async function _exportSalesAll(container) {
       _showProgress(container, 'Building Excel file\u2026');
     }
 
-    const rows = [
-      ['Sale ID', 'Date', 'Items', 'Qty', 'Subtotal', 'Discount', 'Total', 'COGS', 'Gross Profit', 'Margin %', 'Phone']
-    ];
-    snap.forEach(docSnap => {
-      const s = docSnap.data();
-      const items    = s.items || [];
-      const dateStr  = s.timestamp ? s.timestamp.toDate().toLocaleDateString(LOCALE) : '';
-      const itemsText = items.map(i => _safeStr(i.name || i.item_id) + '\xd7' + (i.quantity || i.qty || 1)).join('; ');
-      const totalQty = items.reduce((sum, i) => sum + (i.quantity || i.qty || 0), 0);
-      rows.push([
-        _safeStr(s.saleId || s.sale_id || docSnap.id),
-        dateStr,
-        itemsText,
-        totalQty,
-        s.subtotal  || 0,
-        s.discount  || 0,
-        s.total     || 0,
-        s.cogs != null ? s.cogs : '',
-        s.gross_profit != null ? s.gross_profit : '',
-        s.profit_margin_pct != null ? `${s.profit_margin_pct}%` : '',
-        _safeStr(s.customer_phone || '')
-      ]);
-    });
+    const rows = _buildSalesExportRows(snap, canSeeCost, canSeePii);
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -192,6 +195,10 @@ async function _exportSalesAll(container) {
 }
 
 async function _exportInventory(container) {
+  const rbac = await getCurrentRBAC();
+  if (!can(rbac, 'exports.run')) { toast.error('Export permission required.'); return; }
+  const canSeeCost = can(rbac, 'cost_price.view');
+
   const btn = container.querySelector('#export-btn');
   if (btn) btn.disabled = true;
   try {
@@ -200,75 +207,73 @@ async function _exportInventory(container) {
 
     const snap = await getDocs(collection(db, 'shops', SHOP_ID, 'inventory'));
 
-    const rows = [
-      ['ID', 'Name', 'Barcode', 'Type', 'Brand', 'Color', 'Size', 'Unit', 'Price', 'Purchase Cost', 'Stock', 'Threshold', 'Status']
-    ];
+    const header = ['ID', 'Name', 'Barcode', 'Type', 'Brand', 'Color', 'Size', 'Unit', 'Price'];
+    if (canSeeCost) header.push('Purchase Cost');
+    header.push('Stock', 'Threshold', 'Status');
+
+    const rows = [header];
     const dataRows = [];
     snap.forEach(docSnap => {
       const d = docSnap.data();
       const threshold = d.threshold ?? 5;
+
+      const pushRow = (barcode, color, size, costVal, stockVal, statusVal) => {
+        const row = [
+          _safeStr(docSnap.id),
+          _safeStr(d.name  || ''),
+          _safeStr(barcode || ''),
+          _safeStr(d.type  || ''),
+          _safeStr(d.brand || ''),
+          _safeStr(color   || ''),
+          _safeStr(size    || ''),
+          _safeStr(d.unit  || ''),
+          d.price || 0,
+        ];
+        if (canSeeCost) row.push(costVal);
+        row.push(stockVal, threshold, statusVal);
+        dataRows.push(row);
+      };
 
       if (d.has_colors && Array.isArray(d.variants) && d.variants.length > 0) {
         // Phase-27: one row per colour/size variant
         d.variants.forEach(v => {
           const variantStock = v.qty ?? 0;
           const vStatus = variantStock < threshold ? 'Low Stock' : 'OK';
-          dataRows.push([
-            _safeStr(docSnap.id),
-            _safeStr(d.name  || ''),
-            _safeStr(v.barcode || d.barcode || ''),
-            _safeStr(d.type  || ''),
-            _safeStr(d.brand || ''),
-            _safeStr(v.color || ''),
-            _safeStr(v.size  || ''),
-            _safeStr(d.unit  || ''),
-            d.price || 0,
+          pushRow(
+            v.barcode || d.barcode || '',
+            v.color || '',
+            v.size || '',
             v.purchase_price || d.purchase_price || 0,
             variantStock,
-            threshold,
             vStatus
-          ]);
+          );
         });
       } else if (d.hasSizes && d.sizes && typeof d.sizes === 'object') {
         // Phase-13: one row per size entry
         Object.entries(d.sizes).forEach(([sizeKey, sv]) => {
           const sizeStock = sv.stock ?? 0;
           const sStatus = sizeStock < threshold ? 'Low Stock' : 'OK';
-          dataRows.push([
-            _safeStr(docSnap.id),
-            _safeStr(d.name  || ''),
-            _safeStr(sv.barcode || d.barcode || ''),
-            _safeStr(d.type  || ''),
-            _safeStr(d.brand || ''),
-            _safeStr(d.color || ''),
-            _safeStr(sv.label || sizeKey || ''),
-            _safeStr(d.unit  || ''),
-            d.price || 0,
+          pushRow(
+            sv.barcode || d.barcode || '',
+            d.color || '',
+            sv.label || sizeKey || '',
             sv.purchase_price || d.purchase_price || 0,
             sizeStock,
-            threshold,
             sStatus
-          ]);
+          );
         });
       } else {
         // Flat item — single row, empty Size column
         const stock = Number(d.stock ?? 0);
         const fStatus = stock < threshold ? 'Low Stock' : 'OK';
-        dataRows.push([
-          _safeStr(docSnap.id),
-          _safeStr(d.name  || ''),
-          _safeStr(d.barcode || ''),
-          _safeStr(d.type  || ''),
-          _safeStr(d.brand || ''),
-          _safeStr(d.color || ''),
+        pushRow(
+          d.barcode || '',
+          d.color || '',
           '',
-          _safeStr(d.unit  || ''),
-          d.price || 0,
           d.purchase_price || 0,
           stock,
-          threshold,
           fStatus
-        ]);
+        );
       }
     });
     // Sort alphabetically by Name (index 1)
@@ -290,9 +295,14 @@ async function _exportInventory(container) {
 
 // ── Entry Point ────────────────────────────────────────────────────────────
 
-export function attachExportMenu(container) {
+export async function attachExportMenu(container, rbacArg = null) {
+  const rbac = rbacArg || await getCurrentRBAC();
   const anchor = container.querySelector('#dash-export-anchor');
   if (!anchor) return;
+  if (!can(rbac, 'exports.run')) {
+    anchor.innerHTML = '';
+    return;
+  }
 
   // Clean up stale portaled dropdown from previous render
   if (_portaledDropdown && _portaledDropdown.parentNode) {
