@@ -45,9 +45,9 @@
 - Node unit assertion script passed for `lib/rbac.js` (`ALL RBAC UNIT ASSERTIONS PASSED`).
 - **Not yet run:** Live browser end-to-end verification of RBAC roles/UI and deploying updated `firestore.rules` to Firebase.
 
-### Current Working Tree (Uncommitted)
-- **Modified:** `app.js`, `firestore.rules`, `lib/firebase-init.js`, `modules/billing.js`, `modules/dashboard.js`, `modules/export.js`, `modules/inventory.js`, `modules/receipt.js`, `modules/reports.js`, `modules/settings.js`, `styles/main.css`, `sw.js`
-- **Untracked:** `lib/rbac.js`, `docs/user-creation-and-access-flow.md`, `docs/handoff-rbac.md`
+### Git & Working Tree Status
+- **Committed & Pushed (`upstream/feat/rbac-roles-permissions`):** `1d19941` — `feat(rbac): implement role presets, sensitive data gating, and segregated settings`
+- **Untracked (New Doc):** `docs/rbac-roles-and-permissions.md` (RBAC & sensitive data gating reference)
 
 ---
 
