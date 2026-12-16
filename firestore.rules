@@ -9,14 +9,15 @@ rules_version = '2';
 //
 // HOW IT WORKS:
 //   - All data is denied by default (deny-all base rule)
-//   - authorized_emails → any listed email can read/write shop data
-//   - staff_roles map → fine-grained role: 'owner' / 'admin' / 'cashier'
+//   - authorized_emails → any listed email can access the shop
+//   - staff_roles map   → 'owner' / 'admin' / 'inventory_manager' / 'cashier' / 'accountant'
+//   - role_permissions  → optional per-role capability overrides (set by owner)
+//   - user_permissions  → optional per-email capability overrides (set by owner)
 //   - First "Create Account" bootstraps config doc with owner role
 //
 // ADDING STAFF:
-//   In Firebase Console -> Firestore -> shops/{your_shop_id}/config/main
-//   Add the staff email to authorized_emails AND set staff_roles.{email} = 'cashier' or 'admin'.
-//   Then have them create a Firebase Auth account via the app's "Create Account" form.
+//   Use Settings → Staff Access (Owner) or in Firebase Console:
+//   shops/{your_shop_id}/config/main → add email to authorized_emails & staff_roles.
 // =============================================================================
 
 service cloud.firestore {
@@ -48,16 +49,30 @@ service cloud.firestore {
     }
 
     // Returns the role string for the current user, or 'cashier' as default
-    // (handles legacy configs that predate the staff_roles map).
+    // (handles legacy configs and legacy 'member' role).
     function getRole(shopId) {
       let cfg = getConfig(shopId);
-      return cfg.keys().hasAll(['staff_roles'])
-        ? cfg.staff_roles[request.auth.token.email]
+      let raw = cfg.keys().hasAll(['staff_roles'])
+        ? cfg.staff_roles.get(request.auth.token.email, 'cashier')
         : 'cashier';
+      return raw == 'member' ? 'cashier' : raw;
     }
 
-    function isOwnerOrAdmin(shopId) {
-      return isAuthorized(shopId) && getRole(shopId) in ['owner', 'admin'];
+    // Evaluates effective RBAC permission:
+    //   owner -> true; else user_permissions[email][perm] ?? role_permissions[role][perm] ?? roleDefault
+    function hasPermission(shopId, perm, defAdmin, defInvMgr, defCashier, defAccountant) {
+      let cfg = getConfig(shopId);
+      let email = request.auth.token.email;
+      let role = getRole(shopId);
+      let userPerms = cfg.get('user_permissions', {}).get(email, {});
+      let rolePerms = cfg.get('role_permissions', {}).get(role, {});
+      let roleDefault = role == 'admin' ? defAdmin
+        : (role == 'inventory_manager' ? defInvMgr
+        : (role == 'accountant' ? defAccountant : defCashier));
+      return isAuthorized(shopId) && (
+        role == 'owner'
+        || userPerms.get(perm, rolePerms.get(perm, roleDefault)) == true
+      );
     }
 
     // ── config/main ───────────────────────────────────────────────────────────
@@ -73,47 +88,57 @@ service cloud.firestore {
       // Any authenticated user can read config (needed for checking existence & role lookups)
       allow read: if isAuthenticated();
 
-      // Only owners can modify or delete config
+      // Only owners can modify or delete config (prevents staff privilege escalation)
       allow update, delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
     }
 
     // ── inventory ─────────────────────────────────────────────────────────────
 
     match /shops/{shopId}/inventory/{itemId} {
+      // All authorized staff can read inventory (needed for POS billing catalog)
       allow read: if isAuthorized(shopId);
 
-      // Full create/update for owners and admins (requires all fields + validation)
-      allow create, update: if isOwnerOrAdmin(shopId)
+      // Create items (inventory.edit)
+      allow create: if hasPermission(shopId, 'inventory.edit', true, true, false, false)
         && request.resource.data.keys().hasAll(['name', 'unit', 'price', 'stock'])
         && request.resource.data.price > 0
         && request.resource.data.stock >= 0;
 
-      // Owners/admins can delete inventory items
-      allow delete: if isOwnerOrAdmin(shopId);
+      // Full update (inventory.edit or batches.manage for WAC cost/stock updates)
+      allow update: if (hasPermission(shopId, 'inventory.edit', true, true, false, false)
+          || hasPermission(shopId, 'batches.manage', true, true, false, false))
+        && request.resource.data.keys().hasAll(['name', 'unit', 'price', 'stock'])
+        && request.resource.data.price > 0
+        && request.resource.data.stock >= 0;
 
-      // Stock-only update for cashiers (billing batch uses increment on stock).
-      // Uses field-equality guards instead of diff() to avoid FieldTransform edge cases.
-      allow update: if isAuthorized(shopId)
+      // Delete inventory items (inventory.delete)
+      allow delete: if hasPermission(shopId, 'inventory.delete', true, false, false, false);
+
+      // Stock-only update during checkout (billing.create).
+      // Protects name, unit, selling price, and purchase_price from modification.
+      allow update: if hasPermission(shopId, 'billing.create', true, false, true, false)
         && request.resource.data.name  == resource.data.name
         && request.resource.data.unit  == resource.data.unit
         && request.resource.data.price == resource.data.price
+        && request.resource.data.get('purchase_price', null) == resource.data.get('purchase_price', null)
         && request.resource.data.stock is number;
     }
 
     // ── sales ─────────────────────────────────────────────────────────────────
 
     match /shops/{shopId}/sales/{saleId} {
-      allow read: if isAuthorized(shopId);
+      allow read: if hasPermission(shopId, 'reports.view', true, false, false, true)
+        || hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
 
       // Create only — sales are immutable once submitted (audit trail)
-      allow create: if isAuthorized(shopId)
+      allow create: if hasPermission(shopId, 'billing.create', true, false, true, false)
         && request.resource.data.keys().hasAll(['saleId', 'timestamp', 'items', 'total', 'payment_mode'])
         && request.resource.data.total >= 0
         && request.resource.data.payment_mode is string;
 
-      // Owner can amend a sale (correction with audit trail). Delete still blocked.
-      allow update: if isAuthorized(shopId)
-        && getRole(shopId) == 'owner'
+      // Sale amendment (sales.amend — owner-only by default). Delete still blocked.
+      allow update: if hasPermission(shopId, 'sales.amend', false, false, false, false)
         && request.resource.data.keys().hasAll(['saleId', 'timestamp', 'items', 'total',
             'editedAt', 'editedBy', 'originalTotal', 'amendedTotal'])
         && request.resource.data.total >= 0
@@ -124,48 +149,58 @@ service cloud.firestore {
     // ── counters (sale ID sequence) ───────────────────────────────────────────
 
     match /shops/{shopId}/counters/{counterId} {
-      allow read, write: if isAuthorized(shopId);
+      allow read: if isAuthorized(shopId);
+      allow write: if hasPermission(shopId, 'billing.create', true, false, true, false);
     }
 
     // ── daily_summary (date-sharded aggregates: YYYY-MM-DD) ───────────────────
 
     match /shops/{shopId}/daily_summary/{dateId} {
-      allow read, write: if isAuthorized(shopId);
+      allow read: if isAuthorized(shopId);
+      allow write: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'batches.manage', true, true, false, false);
     }
 
     // ── monthly_summary (month-sharded aggregates: YYYY-MM) ───────────────────
 
     match /shops/{shopId}/monthly_summary/{monthId} {
-      allow read, write: if isAuthorized(shopId);
+      allow read: if isAuthorized(shopId);
+      allow write: if hasPermission(shopId, 'billing.create', true, false, true, false);
     }
 
     // ── customers (contact book: name + phone, keyed by normalized phone) ────────
 
     match /shops/{shopId}/customers/{customerId} {
-      // All authorized staff can read (for autocomplete) and write (cashier upserts on sale)
-      allow read, write: if isAuthorized(shopId);
+      // Only users with customers.view can read/browse the customer directory
+      allow read: if hasPermission(shopId, 'customers.view', true, false, false, false);
+      // Cashiers can upsert a customer contact on checkout without browsing the phonebook
+      allow create, update: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
     }
 
     // ── batches (stock purchase batches + realized profit tracking) ───────────
 
     match /shops/{shopId}/batches/{batchId} {
-      allow read: if isAuthorized(shopId);
+      allow read: if hasPermission(shopId, 'batches.manage', true, true, false, false)
+        || hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'reports.view', true, false, false, true);
 
-      // Owners and admins can create, fully edit, or delete purchase batches
-      allow create: if isOwnerOrAdmin(shopId)
+      // Users with batches.manage can create, fully edit, or delete purchase batches
+      allow create: if hasPermission(shopId, 'batches.manage', true, true, false, false)
         && request.resource.data.keys().hasAll(['batch_id', 'date', 'total_cost', 'total_qty', 'items'])
         && request.resource.data.total_cost >= 0
         && request.resource.data.total_qty >= 0;
 
-      allow delete: if isOwnerOrAdmin(shopId);
+      allow delete: if hasPermission(shopId, 'batches.manage', true, true, false, false);
 
-      allow update: if isOwnerOrAdmin(shopId)
+      allow update: if hasPermission(shopId, 'batches.manage', true, true, false, false)
         && request.resource.data.total_cost >= 0
         && request.resource.data.total_qty >= 0;
 
-      // Cashiers can update sale-tracking counters during checkout
+      // Cashiers (billing.create) can update sale-tracking counters during checkout
       // while keeping immutable batch header fields unchanged.
-      allow update: if isAuthorized(shopId)
+      allow update: if hasPermission(shopId, 'billing.create', true, false, true, false)
         && request.resource.data.batch_id == resource.data.batch_id
         && request.resource.data.date == resource.data.date
         && request.resource.data.total_cost == resource.data.total_cost
@@ -183,7 +218,7 @@ service cloud.firestore {
     // ── staff_profiles (tracks active sign-in status per staff email) ─────────
 
     match /shops/{shopId}/staff_profiles/{emailKey} {
-      allow read: if isOwnerOrAdmin(shopId)
+      allow read: if hasPermission(shopId, 'settings.view', true, false, false, false)
         || (isAuthenticated() && request.auth.token.email == emailKey);
       allow create, update: if isAuthorized(shopId)
         && request.auth.token.email == emailKey;

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * modules/receipt.js — Receipt Page
  * Fetch sale from Firestore, draw Canvas 2D receipt, download PNG, WhatsApp share.
  */
@@ -7,6 +7,7 @@ import { doc, getDoc } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase
 import {
   SHOP_NAME, SHOP_ID, CURRENCY, LOCALE, LOGO_URL, RECEIPT_FOOTER, THEME_COLOR, WHATSAPP_NUMBER
 } from '../shop.config.js';
+import { getCurrentRBAC, can, getDefaultRoute } from '../lib/rbac.js';
 
 /** Normalises an Indian mobile number for wa.me URLs.
  *  Accepts: 10 digits, 9110-digits, +9110-digits.
@@ -393,12 +394,16 @@ async function _drawReceipt(sale, cfg = {}) {
 // ── Main render ───────────────────────────────────────────────────────────────
 
 export async function render(container, saleId) {
+  const rbac = await getCurrentRBAC();
+  const homeRoute = getDefaultRoute(rbac);
+  const homeLabel = homeRoute === 'dashboard' ? 'Dashboard' : (homeRoute === 'billing' ? 'New Sale' : 'Home');
+
   // Guard — no sale ID
   if (!saleId) {
     container.innerHTML = `
       <div class="empty-state">
         <p>No receipt ID provided.</p>
-        <a href="#/dashboard">← Back to Dashboard</a>
+        <a href="#/${homeRoute}">← Back to ${homeLabel}</a>
       </div>`;
     return;
   }
@@ -417,7 +422,7 @@ export async function render(container, saleId) {
     container.innerHTML = `
       <div class="empty-state">
         <p>Receipt not found.</p>
-        <a href="#/dashboard">← Back to Dashboard</a>
+        <a href="#/${homeRoute}">← Back to ${homeLabel}</a>
       </div>`;
     return;
   }
@@ -434,8 +439,8 @@ export async function render(container, saleId) {
       <div class="receipt-actions">
         <button id="btn-download" class="btn btn-primary btn-full">↓ Download Receipt</button>
         <button id="btn-whatsapp" class="btn btn-whatsapp btn-full">Share via WhatsApp</button>
-        <a href="#/dashboard" style="display:block;text-align:center;margin-top:8px;color:var(--text-secondary);font-size:0.875rem;">
-          ← Back to Dashboard
+        <a href="#/${homeRoute}" style="display:block;text-align:center;margin-top:8px;color:var(--text-secondary);font-size:0.875rem;">
+          ← Back to ${homeLabel}
         </a>
       </div>
     </div>`;
@@ -445,8 +450,8 @@ export async function render(container, saleId) {
   const dataUrl = canvas.toDataURL('image/png');
   document.getElementById('receipt-img').src = dataUrl;
 
-  // Customer history link — only when sale has customer_phone
-  if (sale.customer_phone) {
+  // Customer history link — only when sale has customer_phone and user has customers.view
+  if (sale.customer_phone && can(rbac, 'customers.view')) {
     const custHistBtn = document.getElementById('btn-cust-history');
     if (custHistBtn) {
       custHistBtn.addEventListener('click', e => {
