@@ -1,10 +1,10 @@
 rules_version = '2';
 // =============================================================================
-// Vikretha — Firestore Security Rules v2
+// Vikretha — Firestore Security Rules v3
 // =============================================================================
 // SETUP INSTRUCTIONS:
 //   1. Open Firebase Console → Firestore Database → Rules tab
-//   2. Copy-paste the rules below, replacing any existing content
+//   2. Copy-paste the rules below, replacing any existing content (or run `npm run deploy-rules`)
 //   3. Click "Publish"
 //
 // HOW IT WORKS:
@@ -13,6 +13,10 @@ rules_version = '2';
 //   - staff_roles map   → 'owner' / 'admin' / 'inventory_manager' / 'cashier' / 'accountant'
 //   - role_permissions  → optional per-role capability overrides (set by owner)
 //   - user_permissions  → optional per-email capability overrides (set by owner)
+//   - Granular RBAC     → enforces capability checks across inventory, batches,
+//                         sales (immutable; owner/sales.amend only), customers, and summaries
+//   - staff_profiles    → tracks active sign-in status per staff email
+//   - access_requests   → optional self-request onboarding when accessMode == 'request_access'
 //   - First "Create Account" bootstraps config doc with owner role
 //
 // ADDING STAFF:
