@@ -1534,7 +1534,7 @@ async function _handleSubmit(container) {
 
     for (const item of cartArr) {
       if (item.adhoc || !item.item_id || workingBatches.length === 0) continue;
-      const effectiveUnitPrice = Number(item.unit_price || 0) * discountRatio;
+      const effectiveUnitPrice = Number(item.price ?? item.unit_price ?? 0) * discountRatio;
       const { allocations, updatedBatches } = allocateSaleToBatches(
         workingBatches, item.item_id, item.size_key, item.qty, effectiveUnitPrice
       );

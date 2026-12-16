@@ -736,6 +736,11 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   let previewEl = null;
   let applyBtn = null;
   let logBatchCb = null;
+  let restockBatchWrap = null;
+  let restockBatchSelect = null;
+  let restockQuickBatchBtn = null;
+  let restockQueuedNote = null;
+  let _populateRestockBatches = null;
   let pendingRestock = null;
 
   if (item) {
@@ -764,8 +769,15 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
       </div>
       <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:0.78rem;color:var(--text-secondary);cursor:pointer;">
         <input type="checkbox" id="restock-log-batch" checked style="accent-color:var(--theme-color);" />
-        Log as today's purchase batch
+        Log restock to purchase batch
       </label>
+      <div id="restock-batch-picker-wrap" style="margin-top:6px;">
+        <label style="font-size:0.74rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Restock Into Batch</label>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select id="restock-batch-select" style="${_inputStyle('height:34px;font-size:0.82rem;flex:1;padding:0 8px;')}"></select>
+          <button type="button" id="restock-quick-batch-btn" class="btn btn-secondary btn-sm" style="height:34px;white-space:nowrap;flex-shrink:0;font-size:0.76rem;">+ New</button>
+        </div>
+      </div>
       <button type="button" id="btn-apply-restock" class="btn btn-primary btn-sm" style="margin-top:8px;width:100%;height:34px;font-size:0.8rem;" disabled>
         Apply Restock
       </button>
@@ -775,9 +787,16 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
     batchCostEl = restockBox.querySelector('#restock-batch-cost');
     previewEl = restockBox.querySelector('#restock-preview-text');
     logBatchCb = restockBox.querySelector('#restock-log-batch');
+    restockBatchWrap = restockBox.querySelector('#restock-batch-picker-wrap');
+    restockBatchSelect = restockBox.querySelector('#restock-batch-select');
+    restockQuickBatchBtn = restockBox.querySelector('#restock-quick-batch-btn');
     applyBtn = restockBox.querySelector('#btn-apply-restock');
 
+    restockQueuedNote = document.createElement('div');
+    restockQueuedNote.style.cssText = 'display:none;font-size:0.76rem;color:var(--success);margin-top:6px;font-weight:500;';
+
     qtyWrap.appendChild(restockBtn);
+    qtyWrap.appendChild(restockQueuedNote);
     qtyWrap.appendChild(restockBox);
   }
   form.appendChild(qtyWrap);
@@ -930,6 +949,38 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   purchaseGstCb.addEventListener('change', updateMarginPreview);
 
   if (item && restockBox) {
+    _populateRestockBatches = (preferredId) => {
+      if (!restockBatchSelect) return;
+      const openBatches = _batches.filter(b => b.status !== 'sold_out');
+      const optionsHtml = `<option value="__new__">+ New batch for today (Restock: ${escapeHtml(item.name)})</option>` +
+        openBatches.map(b => {
+          const lbl = b.label ? `${b.label} (${b.date || ''})` : `${b.batch_id || b.id} (${b.date || ''})`;
+          return `<option value="${escapeHtml(b.id)}">${escapeHtml(lbl)}</option>`;
+        }).join('');
+      restockBatchSelect.innerHTML = optionsHtml;
+
+      const target = preferredId !== undefined ? preferredId : (item.batch_id || '');
+      if (target && openBatches.some(b => b.id === target)) {
+        restockBatchSelect.value = target;
+      } else {
+        restockBatchSelect.value = '__new__';
+      }
+    };
+    _populateRestockBatches(item.batch_id || '');
+
+    logBatchCb.addEventListener('change', () => {
+      if (restockBatchWrap) {
+        restockBatchWrap.style.display = logBatchCb.checked ? 'block' : 'none';
+      }
+    });
+
+    restockQuickBatchBtn?.addEventListener('click', () => {
+      _showQuickBatchModal((created) => {
+        _populateRestockBatches(created.id);
+        _populateBatchOptions?.(batchSelect?.value || created.id);
+      });
+    });
+
     const updateRestockCalc = () => {
       const addQ = parseInt(addQtyEl.value, 10);
       const addC = parseFloat(batchCostEl.value);
@@ -963,7 +1014,16 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
         purchaseGstCb.checked = false;
         updateMarginPreview();
         if (logBatchCb?.checked) {
-          pendingRestock = { qty: addQ, unit_cost: addC };
+          const targetBatchId = restockBatchSelect?.value || '__new__';
+          pendingRestock = { qty: addQ, unit_cost: addC, targetBatchId };
+          const selectedLbl = restockBatchSelect?.selectedOptions?.[0]?.textContent || 'New batch';
+          if (restockQueuedNote) {
+            restockQueuedNote.style.display = 'block';
+            restockQueuedNote.textContent = `Queued restock: +${addQ} @ ${CURRENCY}${addC.toFixed(2)} → ${selectedLbl} (click Save to apply)`;
+          }
+        } else {
+          pendingRestock = null;
+          if (restockQueuedNote) restockQueuedNote.style.display = 'none';
         }
         restockBox.style.display = 'none';
         restockBtn.innerHTML = '<span>📦</span> <span>+ Restock Assistant</span>';
@@ -1421,8 +1481,9 @@ function _showEditModal(container, item) {
           unit_cost: pendingRestock.unit_cost,
           selling_price_at_purchase: Number(price || 0)
         };
-        if (batch_id) {
-          await _appendItemsToBatch(batch_id, [entry]);
+        const targetBatchId = pendingRestock.targetBatchId;
+        if (targetBatchId && targetBatchId !== '__new__') {
+          await _appendItemsToBatch(targetBatchId, [entry]);
         } else {
           const today = new Date().toISOString().slice(0, 10);
           await _createPurchaseBatch({
@@ -1603,11 +1664,12 @@ async function _appendItemsToBatch(batchId, newEntries) {
 function _showQuickBatchModal(onCreated) {
   const { sheet, close: _close } = createModalShell({
     title: '📦 Create New Batch',
-    maxWidth: '420px'
+    size: 'sm'
   });
 
   const today = new Date().toISOString().slice(0, 10);
   const form = document.createElement('form');
+  form.className = 'modal-body';
   form.noValidate = true;
   form.innerHTML = `
     <div style="margin-bottom:12px;">
@@ -1665,11 +1727,12 @@ function _showNewBatchModal() {
 
   const { sheet, close: _close } = createModalShell({
     title: '📦 Receive Stock Batch',
-    maxWidth: '580px'
+    size: 'lg'
   });
 
   const today = new Date().toISOString().slice(0, 10);
   const form = document.createElement('form');
+  form.className = 'modal-body';
   form.noValidate = true;
 
   form.innerHTML = `
