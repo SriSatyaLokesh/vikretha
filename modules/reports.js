@@ -7,13 +7,13 @@
 import { db, auth } from '../lib/firebase-init.js';
 import {
   collection, doc, query, orderBy, where, limit, startAfter,
-  getDocs, updateDoc, serverTimestamp, Timestamp,
+  getDocs, getDoc, updateDoc, serverTimestamp, Timestamp,
   writeBatch, increment
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
-import { computeBatchTotals } from '../lib/costing.js';
+import { computeBatchTotals, recomputeWACOnBatchRemoval } from '../lib/costing.js';
 import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // ── Module state ──────────────────────────────────────────────────────────────
@@ -1414,7 +1414,7 @@ export async function render(container, routeParam = null) {
       <!-- Batches pane -->
       <div id="rpt-batches-pane" style="display:none">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <input type="date" id="rpt-batch-date" value="${new Date().toISOString().slice(0, 10)}"
+          <input type="date" id="rpt-batch-date" value=""
                  style="height:36px;padding:0 10px;border:1.5px solid var(--border);border-radius:var(--border-radius);font:inherit;font-size:0.85rem;background:var(--bg-surface);color:var(--text-primary);"
                  aria-label="Filter batches by date">
           <button type="button" id="rpt-batch-today-btn" class="btn btn-secondary btn-sm">Today</button>
@@ -1743,7 +1743,7 @@ async function _loadBatches(container) {
             <td class="rpt-cell-right">${rem}</td>
             ${canSeeCost ? `
               <td class="rpt-cell-right">${escapeHtml(_fmt(it.unit_cost || 0))}</td>
-              <td class="rpt-cell-right" style="color:var(--success);font-weight:600;">${escapeHtml(_fmt(it.realized_profit || 0))}</td>` : ''}
+              <td class="rpt-cell-right" style="color:${Number(it.realized_profit || 0) >= 0 ? 'var(--success)' : 'var(--danger)'};font-weight:600;">${escapeHtml(_fmt(it.realized_profit || 0))}</td>` : ''}
           </tr>
         `;
       }).join('');
@@ -1763,6 +1763,7 @@ async function _loadBatches(container) {
                 <span>Proj: <strong>${escapeHtml(_fmt(b.projected_profit || 0))}</strong></span>` : ''}
               <span style="color:var(--text-muted);">Sold ${Number(b.sold_qty || 0)}/${Number(b.total_qty || 0)}</span>
               ${!isSoldOut ? `<button type="button" class="btn btn-secondary btn-sm rpt-tag-batch-btn" data-tag-batch="${escapeHtml(b.id)}" style="padding:3px 10px;font-size:0.75rem;">+ Tag Items</button>` : ''}
+              <button type="button" class="btn btn-danger btn-sm rpt-delete-batch-btn" data-delete-batch="${escapeHtml(b.id)}" style="padding:3px 10px;font-size:0.75rem;">Delete</button>
             </div>
           </summary>
           <div style="overflow-x:auto;margin-top:10px;">
@@ -1808,6 +1809,15 @@ async function _loadBatches(container) {
         if (batchDoc) _showTagItemsToBatchModal(batchDoc, container);
       });
     });
+
+    listEl.querySelectorAll('.rpt-delete-batch-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const batchDoc = batches.find(x => x.id === btn.dataset.deleteBatch);
+        if (batchDoc) _showDeleteBatchModal(batchDoc, container);
+      });
+    });
   } catch (err) {
     console.error('[Reports] Failed to load batches', err);
     listEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Failed to load batches. Please try again.</p>';
@@ -1817,10 +1827,11 @@ async function _loadBatches(container) {
 async function _showTagItemsToBatchModal(batchDoc, container) {
   const { sheet, close: _close } = createModalShell({
     title: `Tag Items → ${batchDoc.label || batchDoc.batch_id || batchDoc.id}`,
-    maxWidth: '580px'
+    size: 'lg'
   });
 
   const body = document.createElement('div');
+  body.className = 'modal-body';
   body.innerHTML = '<div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading inventory items...</div>';
   sheet.appendChild(body);
 
@@ -2000,6 +2011,215 @@ async function _showTagItemsToBatchModal(batchDoc, container) {
   } catch (err) {
     body.innerHTML = `<p class="rpt-cust-empty rpt-cust-error">Failed to load inventory: ${escapeHtml(err.message)}</p>`;
   }
+}
+
+async function _commitChunkedBatchOps(ops) {
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const wb = writeBatch(db);
+    for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+      if (op.type === 'delete') wb.delete(op.ref);
+      else if (op.type === 'update') wb.update(op.ref, op.data);
+      else if (op.type === 'set') wb.set(op.ref, op.data, op.options || {});
+    }
+    await wb.commit();
+  }
+}
+
+function _showDeleteBatchModal(batchDoc, container) {
+  const batchTitle = batchDoc.label || batchDoc.batch_id || batchDoc.id;
+  const itemCount = (batchDoc.items || []).length;
+  const { sheet, close: _close } = createModalShell({
+    title: `Delete Batch — ${batchTitle}`,
+    size: 'md',
+    confirmOnDiscard: false
+  });
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  body.innerHTML = `
+    <p style="font-size:0.9rem;color:var(--text-primary);margin:0 0 14px;line-height:1.5;">
+      Are you sure you want to delete batch <strong>${escapeHtml(batchTitle)}</strong>
+      ${batchDoc.date ? `<span style="color:var(--text-muted);">(${escapeHtml(batchDoc.date)})</span>` : ''}
+      with <strong>${itemCount}</strong> line item${itemCount !== 1 ? 's' : ''}?
+    </p>
+    <label style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-app);cursor:pointer;margin-bottom:10px;">
+      <input type="checkbox" id="del-batch-delete-items" style="margin-top:3px;width:16px;height:16px;flex-shrink:0;accent-color:var(--danger);" />
+      <span style="font-size:0.85rem;color:var(--text-primary);line-height:1.45;">
+        <strong>Also delete items from inventory</strong><br>
+        <span style="font-size:0.78rem;color:var(--text-muted);">
+          Unchecked (default): items are detagged and remain in inventory.<br>
+          Checked: exclusive items are deleted; items shared with other batches have this batch's remaining stock subtracted and WAC recalculated.
+        </span>
+      </span>
+    </label>
+    <div id="del-batch-err" style="color:var(--danger);font-size:0.84rem;margin-top:8px;display:none;"></div>
+  `;
+
+  const footer = document.createElement('div');
+  footer.className = 'modal-footer';
+  footer.innerHTML = `
+    <button type="button" id="del-batch-cancel" class="btn btn-secondary">Cancel</button>
+    <button type="button" id="del-batch-confirm" class="btn btn-danger">Delete Batch</button>
+  `;
+
+  sheet.appendChild(body);
+  sheet.appendChild(footer);
+
+  const deleteItemsCb = body.querySelector('#del-batch-delete-items');
+  const errEl = body.querySelector('#del-batch-err');
+  const cancelBtn = footer.querySelector('#del-batch-cancel');
+  const confirmBtn = footer.querySelector('#del-batch-confirm');
+
+  cancelBtn.addEventListener('click', () => _close(false));
+
+  confirmBtn.addEventListener('click', async () => {
+    errEl.style.display = 'none';
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Deleting…';
+
+    try {
+      const deleteItems = Boolean(deleteItemsCb?.checked);
+      const [allBatchesSnap, taggedInvSnap] = await Promise.all([
+        getDocs(collection(db, 'shops', SHOP_ID, 'batches')),
+        getDocs(query(collection(db, 'shops', SHOP_ID, 'inventory'), where('batch_id', '==', batchDoc.id)))
+      ]);
+
+      // Map item_id -> entries from all OTHER batches
+      const otherBatchesByItem = new Map();
+      allBatchesSnap.forEach(d => {
+        if (d.id === batchDoc.id) return;
+        const bData = d.data();
+        for (const it of (bData.items || [])) {
+          if (!it.item_id) continue;
+          if (!otherBatchesByItem.has(it.item_id)) otherBatchesByItem.set(it.item_id, []);
+          const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+          otherBatchesByItem.get(it.item_id).push({
+            batchId: d.id,
+            status: bData.status || 'open',
+            qty_remaining: Math.max(0, rem),
+            unit_cost: Number(it.unit_cost || 0)
+          });
+        }
+      });
+
+      const ops = [];
+      const taggedDocsMap = new Map();
+      taggedInvSnap.forEach(d => taggedDocsMap.set(d.id, d.data()));
+
+      if (!deleteItems) {
+        // Default: Detag inventory items pointing to this batch
+        for (const [invId] of taggedDocsMap.entries()) {
+          const otherEntries = otherBatchesByItem.get(invId) || [];
+          const nextOpen = otherEntries.find(e => e.status !== 'sold_out');
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'shops', SHOP_ID, 'inventory', invId),
+            data: { batch_id: nextOpen ? nextOpen.batchId : null }
+          });
+        }
+      } else {
+        // Aggregate removed quantities & costs per item_id from this batch
+        const removedByItem = new Map();
+        for (const it of (batchDoc.items || [])) {
+          if (!it.item_id) continue;
+          const rem = Math.max(0, Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0))));
+          const unitCost = Number(it.unit_cost || 0);
+          if (!removedByItem.has(it.item_id)) {
+            removedByItem.set(it.item_id, { removedQty: 0, totalVal: 0, sizeRemovals: new Map() });
+          }
+          const agg = removedByItem.get(it.item_id);
+          agg.removedQty += rem;
+          agg.totalVal += rem * unitCost;
+          if (it.size_key) {
+            agg.sizeRemovals.set(it.size_key, (agg.sizeRemovals.get(it.size_key) || 0) + rem);
+          }
+        }
+
+        // Include any inventory doc tagged to this batch even if not in batchDoc.items
+        for (const invId of taggedDocsMap.keys()) {
+          if (!removedByItem.has(invId)) {
+            removedByItem.set(invId, { removedQty: 0, totalVal: 0, sizeRemovals: new Map() });
+          }
+        }
+
+        // Fetch any inventory docs in removedByItem that weren't in taggedDocsMap
+        const missingIds = [...removedByItem.keys()].filter(id => !taggedDocsMap.has(id));
+        if (missingIds.length > 0) {
+          const fetched = await Promise.all(
+            missingIds.map(id => getDoc(doc(db, 'shops', SHOP_ID, 'inventory', id)))
+          );
+          fetched.forEach(snap => {
+            if (snap.exists()) taggedDocsMap.set(snap.id, snap.data());
+          });
+        }
+
+        for (const [itemId, agg] of removedByItem.entries()) {
+          const invData = taggedDocsMap.get(itemId);
+          if (!invData) continue;
+          const invRef = doc(db, 'shops', SHOP_ID, 'inventory', itemId);
+          const otherEntries = otherBatchesByItem.get(itemId) || [];
+
+          if (otherEntries.length === 0) {
+            ops.push({ type: 'delete', ref: invRef });
+          } else {
+            const curStock = Number(invData.stock || 0);
+            const curCost = Number(invData.purchase_price || 0);
+            const removedUnitCost = agg.removedQty > 0 ? (agg.totalVal / agg.removedQty) : 0;
+            const newStock = Math.max(0, curStock - agg.removedQty);
+            const newCost = recomputeWACOnBatchRemoval({
+              currentStock: curStock,
+              currentCost: curCost,
+              removedQty: agg.removedQty,
+              removedUnitCost,
+              remainingBatchEntries: otherEntries
+            });
+
+            const updates = { stock: newStock, purchase_price: newCost };
+            if (invData.batch_id === batchDoc.id) {
+              const nextOpen = otherEntries.find(e => e.status !== 'sold_out');
+              updates.batch_id = nextOpen ? nextOpen.batchId : null;
+            }
+            for (const [sizeKey, sRem] of agg.sizeRemovals.entries()) {
+              if (invData.sizes && invData.sizes[sizeKey]) {
+                updates[`sizes.${sizeKey}.stock`] = Math.max(0, Number(invData.sizes[sizeKey].stock || 0) - sRem);
+              }
+            }
+            ops.push({ type: 'update', ref: invRef, data: updates });
+          }
+        }
+      }
+
+      if (batchDoc.date) {
+        ops.push({
+          type: 'set',
+          ref: doc(db, 'shops', SHOP_ID, 'daily_summary', batchDoc.date),
+          data: {
+            date: batchDoc.date,
+            batch_cost: increment(-Math.round(Number(batchDoc.total_cost || 0) * 100) / 100),
+            batch_count: increment(-1),
+            last_updated: serverTimestamp()
+          },
+          options: { merge: true }
+        });
+      }
+
+      ops.push({ type: 'delete', ref: doc(db, 'shops', SHOP_ID, 'batches', batchDoc.id) });
+
+      await _commitChunkedBatchOps(ops);
+      toast.success(deleteItems
+        ? 'Batch deleted and inventory updated.'
+        : 'Batch deleted and items detagged.');
+      _close(true);
+      _loadBatches(container);
+    } catch (err) {
+      console.error('[Reports] Failed to delete batch', err);
+      errEl.textContent = err.message || 'Failed to delete batch.';
+      errEl.style.display = 'block';
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'Delete Batch';
+    }
+  });
 }
 
 
