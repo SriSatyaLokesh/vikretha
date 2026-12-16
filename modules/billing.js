@@ -15,8 +15,10 @@ import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
 import { calculateSaleFinancials, findItemByBarcode, allocateSaleToBatches } from '../lib/costing.js';
+import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // ── Module State ──────────────────────────────────────────────
+let _rbac      = null;
 let _inventory = [];        // [{ id, name, price, unit, stock }]
 let _openBatches = [];      // open purchase batches for FIFO profit tracking
 let _cart      = new Map(); // item_id → { id, name, price, unit, qty }
@@ -88,9 +90,10 @@ async function _loadCustomers() {
 }
 
 // ── Entry Point ───────────────────────────────────────────────
-export function render(container) {
+export async function render(container) {
   _unsubInv?.();           // clean up previous listener
   _unsubBatches?.();
+  _rbac        = await getCurrentRBAC();
   _openBatches = [];
   _cart      = new Map();
   _discMode  = 'pct';
@@ -467,15 +470,17 @@ export function render(container) {
 
   _loadInventory(container);
 
-  // Load customers for phone autocomplete
-  _loadCustomers().then(() => {
-    const dl = document.getElementById('phone-suggestions');
-    if (dl) {
-      dl.innerHTML = _customers
-        .map(c => `<option value="${escapeHtml(c.phone)}">${escapeHtml(c.name)}</option>`)
-        .join('');
-    }
-  });
+  // Load customers for phone autocomplete (only when customers.view is enabled)
+  if (can(_rbac, 'customers.view')) {
+    _loadCustomers().then(() => {
+      const dl = document.getElementById('phone-suggestions');
+      if (dl) {
+        dl.innerHTML = _customers
+          .map(c => `<option value="${escapeHtml(c.phone)}">${escapeHtml(c.name)}</option>`)
+          .join('');
+      }
+    });
+  }
 
   // Phone input: auto-fill name when exact match found
   container.querySelector('#customer-phone').addEventListener('input', e => {
@@ -1298,7 +1303,7 @@ function _showAdhocItemForm(container) {
 
 // ── Save ad-hoc items to inventory prompt ────────────────────
 function _promptSaveAdhocItems(container, items, onDone) {
-  if (!items || items.length === 0) { onDone(); return; }
+  if (!items || items.length === 0 || !can(_rbac, 'inventory.edit')) { onDone(); return; }
 
   function _next(idx) {
     if (idx >= items.length) { onDone(); return; }

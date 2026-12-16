@@ -6,6 +6,15 @@ import { auth } from './lib/firebase-init.js';
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 import { SHOP_NAME, LOGO_URL, SHOP_ID } from './shop.config.js';
 import { hasOpenModals, closeTopModal } from './lib/modal.js';
+import {
+  setCurrentRBACConfig,
+  clearRBACCache,
+  getCurrentRBAC,
+  can,
+  canAccessRoute,
+  getDefaultRoute,
+  ROLE_META
+} from './lib/rbac.js';
 
 // ----- App Shell -----
 // ── SVG icons for nav ───────────────────────────────────────────────────────
@@ -27,25 +36,72 @@ const NAV_ICONS = {
 
 const NAV_ITEMS = [
   { route: 'dashboard', label: 'Dashboard' },
-  { route: 'billing',   label: 'Sale' },
+  { route: 'billing', label: 'Sale' },
   { route: 'inventory', label: 'Inventory' },
-  { route: 'reports',   label: 'Reports' },
+  { route: 'reports', label: 'Reports' },
+  { route: 'settings', label: 'Settings' },
 ];
 
 const SHOP_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>`;
 
-function buildNavItem(r, forSidebar) {
-  const icon = NAV_ICONS[r.route] || '';
-  if (forSidebar) {
-    return `<a href="#/${r.route}" data-route="${r.route}" class="sidebar-nav-item" aria-label="${r.label}">${icon}${r.label}</a>`;
+function _getAuthorizedNavItems(rbac) {
+  if (!rbac || !rbac.role) return [];
+  const items = [];
+  if (can(rbac, 'dashboard.view')) items.push({ route: 'dashboard', href: '#/dashboard', label: 'Dashboard' });
+  if (can(rbac, 'billing.create')) items.push({ route: 'billing', href: '#/billing', label: 'Sale' });
+  if (can(rbac, 'inventory.view')) items.push({ route: 'inventory', href: '#/inventory', label: 'Inventory' });
+
+  const canSales = can(rbac, 'reports.view');
+  const canCust = can(rbac, 'customers.view');
+  const canBatches = can(rbac, 'batches.manage');
+  if (canSales || canCust || canBatches) {
+    const reportsHref = canSales ? '#/reports' : (canCust ? '#/reports/customers' : '#/reports/batches');
+    items.push({ route: 'reports', href: reportsHref, label: 'Reports' });
   }
-  return `<a href="#/${r.route}" data-route="${r.route}" aria-label="${r.label}">${icon}${r.label}</a>`;
+
+  if (rbac.role === 'owner' || can(rbac, 'settings.view')) {
+    items.push({ route: 'settings', href: '#/settings', label: 'Settings' });
+  }
+  return items;
 }
 
-function mountAppShell() {
+function buildNavItem(r, forSidebar) {
+  const icon = NAV_ICONS[r.route] || '';
+  const href = r.href || `#/${r.route}`;
+  if (forSidebar) {
+    return `<a href="${href}" data-route="${r.route}" class="sidebar-nav-item" aria-label="${r.label}">${icon}${r.label}</a>`;
+  }
+  return `<a href="${href}" data-route="${r.route}" aria-label="${r.label}">${icon}${r.label}</a>`;
+}
+
+function _applyRoleNav(rbac) {
+  const navItems = _getAuthorizedNavItems(rbac);
+  const sidebarNav = document.getElementById('sidebar-nav-list');
+  if (sidebarNav) {
+    sidebarNav.innerHTML = navItems.map(r => buildNavItem(r, true)).join('');
+  }
+  const mobileNav = document.getElementById('app-nav');
+  if (mobileNav) {
+    mobileNav.innerHTML = navItems.map(r => buildNavItem(r, false)).join('');
+  }
+  const roleEl = document.getElementById('sidebar-role');
+  if (roleEl && rbac?.role) {
+    const meta = ROLE_META[rbac.role];
+    roleEl.textContent = meta ? meta.shortLabel : rbac.role;
+    roleEl.className = `staff-role-badge role-${rbac.role}`;
+    roleEl.style.display = 'inline-block';
+  }
+}
+
+function mountAppShell(rbac = null) {
   const root = document.getElementById('app');
-  if (root.querySelector('.app-shell')) return; // already mounted
+  if (root.querySelector('.app-shell')) {
+    if (rbac) _applyRoleNav(rbac);
+    return; // already mounted
+  }
+
+  const navItems = _getAuthorizedNavItems(rbac);
 
   root.innerHTML = `
     <div class="app-shell">
@@ -54,16 +110,19 @@ function mountAppShell() {
       <aside class="app-sidebar" id="app-sidebar">
         <div class="sidebar-brand">
           ${LOGO_URL?.trim()
-            ? `<img src="${LOGO_URL}" class="sidebar-brand-logo" alt="${SHOP_NAME}">`
-            : `<span class="sidebar-brand-wordmark">${SHOP_NAME}</span>`}
+      ? `<img src="${LOGO_URL}" class="sidebar-brand-logo" alt="${SHOP_NAME}">`
+      : `<span class="sidebar-brand-wordmark">${SHOP_NAME}</span>`}
         </div>
         <nav class="sidebar-nav" id="sidebar-nav-list">
-          ${NAV_ITEMS.map(r => buildNavItem(r, true)).join('')}
+          ${navItems.map(r => buildNavItem(r, true)).join('')}
         </nav>
         <div class="sidebar-footer">
           <div class="sidebar-user">
             <div class="sidebar-user-avatar" id="sidebar-avatar">?</div>
-            <span class="sidebar-user-email" id="sidebar-email"></span>
+            <div style="min-width:0;flex:1;">
+              <span class="sidebar-user-email" id="sidebar-email" style="display:block;"></span>
+              <span id="sidebar-role" class="staff-role-badge" style="display:none;margin-top:3px;"></span>
+            </div>
           </div>
         </div>
       </aside>
@@ -73,8 +132,8 @@ function mountAppShell() {
         <header class="app-header">
           <div class="page-title" id="page-title" aria-label="Shop name">
             ${LOGO_URL?.trim()
-              ? `<img src="${LOGO_URL}" class="header-brand-logo" alt="${SHOP_NAME}">`
-              : `<span class="header-brand-wordmark">${SHOP_NAME}</span>`}
+      ? `<img src="${LOGO_URL}" class="header-brand-logo" alt="${SHOP_NAME}">`
+      : `<span class="header-brand-wordmark">${SHOP_NAME}</span>`}
           </div>
           <div id="header-actions">
           <button id="dark-mode-header-btn" class="header-icon-btn" aria-label="Toggle dark mode" title="Toggle dark mode">
@@ -96,22 +155,21 @@ function mountAppShell() {
 
       <!-- Mobile bottom nav -->
       <nav class="app-nav" id="app-nav">
-        ${NAV_ITEMS.map(r => buildNavItem(r, false)).join('')}
+        ${navItems.map(r => buildNavItem(r, false)).join('')}
       </nav>
 
     </div>
   `;
 
-  // Show current user email in sidebar
-  import('./lib/firebase-init.js').then(({ auth }) => {
-    const user = auth.currentUser;
-    if (user?.email) {
-      const emailEl = document.getElementById('sidebar-email');
-      const avatarEl = document.getElementById('sidebar-avatar');
-      if (emailEl) emailEl.textContent = user.email;
-      if (avatarEl) avatarEl.textContent = user.email[0].toUpperCase();
-    }
-  }).catch(() => {});
+  // Show current user email & role in sidebar
+  const user = auth.currentUser;
+  if (user?.email) {
+    const emailEl = document.getElementById('sidebar-email');
+    const avatarEl = document.getElementById('sidebar-avatar');
+    if (emailEl) emailEl.textContent = user.email;
+    if (avatarEl) avatarEl.textContent = user.email[0].toUpperCase();
+  }
+  if (rbac) _applyRoleNav(rbac);
 }
 
 // ----- Setup Config Checks -----
@@ -148,9 +206,9 @@ function _initHeaderControls() {
   _updateDarkIcon();
 
   darkBtn.addEventListener('click', () => {
-    const isDark  = document.documentElement.dataset.dark === 'true';
+    const isDark = document.documentElement.dataset.dark === 'true';
     const newDark = !isDark;
-    const theme   = document.documentElement.dataset.theme || 'orange';
+    const theme = document.documentElement.dataset.theme || 'orange';
     import('./lib/firebase-init.js').then(({ applyTheme }) => {
       applyTheme(theme, newDark);
       localStorage.setItem('vk_dark', String(newDark));
@@ -165,6 +223,7 @@ function _initHeaderControls() {
       try {
         const { auth } = await import('./lib/firebase-init.js');
         const { signOut } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
+        clearRBACCache();
         await signOut(auth);
         window.location.hash = '';
       } catch (err) {
@@ -181,11 +240,11 @@ async function _updateSidebarBrand() {
   try {
     const { getShopConfig } = await import('./lib/firebase-init.js');
     const cfg = await getShopConfig();
-    const logoUrl  = (cfg.receiptLogoUrl || '').trim();
+    const logoUrl = (cfg.receiptLogoUrl || '').trim();
     const shopName = (cfg.shopName || '').trim();
 
     // Desktop sidebar
-    const brandEl  = document.querySelector('.sidebar-brand');
+    const brandEl = document.querySelector('.sidebar-brand');
     if (brandEl) {
       if (logoUrl) {
         brandEl.innerHTML = `<img src="${logoUrl}" class="sidebar-brand-logo" alt="${shopName || 'Shop logo'}">`;
@@ -217,49 +276,15 @@ async function _updateSidebarBrand() {
   }
 }
 
-// ── Role-based Settings nav injection (owner + admin only) ──────────────────
-async function _injectRoleNav(userEmail) {
-  try {
-    const { db } = await import('./lib/firebase-init.js');
-    const { doc, getDoc } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    const { SHOP_ID } = await import('./shop.config.js');
-    const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
-    const snap = await getDoc(configRef);
-    const staffRoles = snap.exists() ? (snap.data().staff_roles || {}) : {};
-    const role = staffRoles[userEmail] || staffRoles[userEmail.toLowerCase()] || null;
-    // Only owner and admin get a Settings nav item
-    if (role !== 'owner' && role !== 'admin') return;
-
-    const settingsSvg = NAV_ICONS.settings || '';
-
-    const sidebarNav = document.getElementById('sidebar-nav-list');
-    if (sidebarNav && !sidebarNav.querySelector('[data-route="settings"]')) {
-      const a = document.createElement('a');
-      a.href = '#/settings';
-      a.dataset.route = 'settings';
-      a.className = 'sidebar-nav-item';
-      a.setAttribute('aria-label', 'Settings');
-      a.innerHTML = settingsSvg + 'Settings';
-      sidebarNav.appendChild(a);
-    }
-
-    const mobileNav = document.getElementById('app-nav');
-    if (mobileNav && !mobileNav.querySelector('[data-route="settings"]')) {
-      const a = document.createElement('a');
-      a.href = '#/settings';
-      a.dataset.route = 'settings';
-      a.setAttribute('aria-label', 'Settings');
-      a.innerHTML = settingsSvg + 'Settings';
-      mobileNav.appendChild(a);
-    }
-  } catch (err) {
-    console.warn('[Vikretha] Could not check role for Settings nav:', err);
-  }
+// ── Role-based nav refresh helper (exported for settings.js) ────────────────
+export function refreshShellNav(rbac) {
+  _applyRoleNav(rbac);
 }
 
 // ----- Auth Guard + Router -----
 let currentUser = null;
 let isAuthorizedUser = false;
+let currentRBAC = null;
 
 function _escapeHtml(str) {
   return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -289,13 +314,13 @@ async function _renderUnauthorizedScreen(user, cfg, db, firestoreFns) {
     try {
       const reqSnap = await getDoc(doc(db, 'shops', SHOP_ID, 'access_requests', email));
       alreadyRequested = reqSnap.exists();
-    } catch (_) {}
+    } catch (_) { }
   }
 
   const messageHtml = accessMode === 'request_access'
     ? (alreadyRequested
-        ? 'Your access request has been sent. Please wait for the shop owner to approve it.'
-        : 'Your email does not have access to this shop yet. You can send an access request to the owner.')
+      ? 'Your access request has been sent. Please wait for the shop owner to approve it.'
+      : 'Your email does not have access to this shop yet. You can send an access request to the owner.')
     : 'Please check with owner/supervisor to grant permission to your email.';
 
   const actionBtnHtml = (accessMode === 'request_access' && !alreadyRequested)
@@ -357,8 +382,10 @@ async function _renderUnauthorizedScreen(user, cfg, db, firestoreFns) {
 onAuthStateChanged(auth, async (user) => {
   currentUser = user;
   isAuthorizedUser = false;
+  currentRBAC = null;
 
   if (!user) {
+    clearRBACCache();
     // Unauthenticated — render auth screen fullscreen (no app shell)
     const root = document.getElementById('app');
     root.innerHTML = '';
@@ -378,11 +405,13 @@ onAuthStateChanged(auth, async (user) => {
     const authorized = Boolean(cfg && normalizedEmail && authorizedEmails.includes(normalizedEmail));
 
     if (!authorized) {
+      clearRBACCache();
       await _renderUnauthorizedScreen(user, cfg || {}, db, firestoreFns);
       return;
     }
 
     isAuthorizedUser = true;
+    currentRBAC = setCurrentRBACConfig(cfg, normalizedEmail);
 
     // Non-blocking: record active sign-in status for Settings staff list
     setDoc(doc(db, 'shops', SHOP_ID, 'staff_profiles', normalizedEmail), {
@@ -390,20 +419,20 @@ onAuthStateChanged(auth, async (user) => {
       email: normalizedEmail,
       status: 'active',
       lastLoginAt: serverTimestamp()
-    }, { merge: true }).catch(() => {});
+    }, { merge: true }).catch(() => { });
 
-    // Authorized — mount shell, then route
-    mountAppShell();
+    // Authorized — mount shell with RBAC nav, then route
+    mountAppShell(currentRBAC);
     _initHeaderControls();
     _initDesktopKeyboardShortcuts();
     _updateSidebarBrand();
     // Load theme from Firestore (overrides static COLOR_THEME default)
-    loadThemeFromFirestore().catch(() => {});
-    if (normalizedEmail) _injectRoleNav(normalizedEmail);
+    loadThemeFromFirestore().catch(() => { });
+
+    const defaultRoute = getDefaultRoute(currentRBAC);
     const route = (window.location.hash.replace('#/', '') || '').split('/')[0];
     if (!route || route === 'login') {
-      // Root or login page → send to dashboard (triggers hashchange → handleRoute)
-      window.location.hash = '#/dashboard';
+      window.location.hash = `#/${defaultRoute}`;
     } else {
       handleRoute();
     }
@@ -419,8 +448,8 @@ const PROTECTED_ROUTES = ['dashboard', 'billing', 'inventory', 'reports', 'setti
 
 async function handleRoute() {
   const hash = window.location.hash;
-  const routeParts = (hash.replace('#/', '') || 'dashboard').split('/');
-  const route      = routeParts[0] || 'dashboard';
+  const routeParts = (hash.replace('#/', '') || '').split('/');
+  const route = routeParts[0] || '';
   const routeParam = routeParts.length > 1
     ? decodeURIComponent(routeParts.slice(1).join('/'))
     : null;
@@ -435,9 +464,24 @@ async function handleRoute() {
     return;
   }
 
-  // Logged-in user visiting / or login → dashboard
+  const rbac = currentRBAC || await getCurrentRBAC();
+  currentRBAC = rbac;
+  const fallbackRoute = getDefaultRoute(rbac);
+
+  // Logged-in user visiting / or login → default authorized route
   if (currentUser && (!route || route === 'login')) {
-    window.location.hash = '#/dashboard';
+    window.location.hash = `#/${fallbackRoute}`;
+    return;
+  }
+
+  // RBAC route guard
+  if (PROTECTED_ROUTES.includes(route) && !canAccessRoute(rbac, route, routeParam)) {
+    if (window.location.hash !== `#/${fallbackRoute}`) {
+      import('./lib/toast.js').then(({ toast }) => {
+        toast.warn('You do not have permission to access that page.');
+      }).catch(() => { });
+      window.location.hash = `#/${fallbackRoute}`;
+    }
     return;
   }
 
@@ -464,8 +508,8 @@ async function handleRoute() {
     content.classList.add('page-enter');
   } catch (err) {
     const isNotFound = err?.message?.includes('Failed to fetch') ||
-                       err?.message?.includes('dynamically imported') ||
-                       err?.name   === 'TypeError';
+      err?.message?.includes('dynamically imported') ||
+      err?.name === 'TypeError';
     content.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:center;min-height:60vh;padding:24px;">
         <div style="
@@ -498,8 +542,8 @@ async function handleRoute() {
             margin:0 0 24px;
             line-height:1.5;
           ">${isNotFound
-              ? 'The server did not respond. Check your internet connection and try again.'
-              : 'Something went wrong while loading this page.'}
+        ? 'The server did not respond. Check your internet connection and try again.'
+        : 'Something went wrong while loading this page.'}
           </p>
           <button
             onclick="window.location.reload()"
@@ -533,7 +577,8 @@ window.addEventListener('hashchange', () => {
   if (!currentUser || !isAuthorizedUser) return;
   const route = (window.location.hash.replace('#/', '') || '').split('/')[0];
   if (!route || route === 'login') {
-    window.location.hash = '#/dashboard';
+    const fallbackRoute = getDefaultRoute(currentRBAC);
+    window.location.hash = `#/${fallbackRoute}`;
     return;
   }
   handleRoute();
@@ -634,7 +679,7 @@ function _initDesktopKeyboardShortcuts() {
     if (e.key === '?' && !isInputFocused && !e.ctrlKey && !e.metaKey && !e.altKey) {
       import('./lib/toast.js').then(({ toast }) => {
         toast.info('⌨️ Hotkeys: [/] Search · [Enter] Auto-add · [↓/↑] Select · [Alt+1..5] Pick · [Ctrl+Enter] Pay · [Esc] Close', 4500);
-      }).catch(() => {});
+      }).catch(() => { });
     }
   });
 }

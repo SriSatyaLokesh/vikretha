@@ -7,15 +7,17 @@
 import { db, auth } from '../lib/firebase-init.js';
 import {
   collection, doc, query, orderBy, where, limit, startAfter,
-  getDocs, getDoc, updateDoc, serverTimestamp, Timestamp,
+  getDocs, updateDoc, serverTimestamp, Timestamp,
   writeBatch, increment
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
 import { computeBatchTotals } from '../lib/costing.js';
+import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // ── Module state ──────────────────────────────────────────────────────────────
+let _rbac     = null;
 let _allDocs  = [];   // loaded QueryDocumentSnapshots
 let _filtered = [];   // after client-side search filter
 let _lastDoc  = null; // pagination cursor
@@ -399,7 +401,7 @@ function _updateFilterBadge() {
     badge.style.display = count > 0 ? 'inline-flex' : 'none';
   }
   const exportBtn = document.getElementById('rpt-export-filtered-btn');
-  if (exportBtn) exportBtn.style.display = count > 0 ? '' : 'none';
+  if (exportBtn) exportBtn.style.display = (count > 0 && can(_rbac, 'exports.run')) ? '' : 'none';
   _renderActiveChips();
 }
 
@@ -418,14 +420,25 @@ function _loadSheetJSLocal() {
 }
 
 async function _exportFiltered(btn) {
+  if (!can(_rbac, 'exports.run')) {
+    toast.error('Export permission required.');
+    return;
+  }
   if (!_filtered.length) {
     toast.warn('No data to export — adjust filters first.');
     return;
   }
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const canSeePii  = can(_rbac, 'exports.include_pii');
   if (btn) btn.disabled = true;
   try {
     const XLSX = await _loadSheetJSLocal();
-    const header = ['Sale ID', 'Date', 'Customer', 'Phone', 'Items', 'Qty', 'Subtotal', 'Discount', 'Total', 'COGS', 'Gross Profit', 'Margin %', 'Payment Mode', 'Cash', 'UPI', 'Card'];
+    const header = ['Sale ID', 'Date', 'Customer'];
+    if (canSeePii) header.push('Phone');
+    header.push('Items', 'Qty', 'Subtotal', 'Discount', 'Total');
+    if (canSeeCost) header.push('COGS', 'Gross Profit', 'Margin %');
+    header.push('Payment Mode', 'Cash', 'UPI', 'Card');
+
     const rows = [header];
     _filtered.forEach(docSnap => {
       const s        = docSnap.data();
@@ -434,24 +447,22 @@ async function _exportFiltered(btn) {
       const itemsText = items.map(i => (i.name || i.item_id || '') + '×' + (i.quantity || i.qty || 1)).join('; ');
       const totalQty = items.reduce((sum, i) => sum + (i.quantity || i.qty || 0), 0);
       const b = _getSalePaymentBreakdown(s);
-      rows.push([
+      const row = [
         s.saleId || s.sale_id || docSnap.id,
         dateStr,
         s.customer_name  || '',
-        s.customer_phone || '',
-        itemsText,
-        totalQty,
-        s.subtotal || 0,
-        s.discount || 0,
-        s.total    || 0,
-        s.cogs != null ? s.cogs : '',
-        s.gross_profit != null ? s.gross_profit : '',
-        s.profit_margin_pct != null ? `${s.profit_margin_pct}%` : '',
-        s.payment_mode || 'cash',
-        b.cash,
-        b.upi,
-        b.card,
-      ]);
+      ];
+      if (canSeePii) row.push(s.customer_phone || '');
+      row.push(itemsText, totalQty, s.subtotal || 0, s.discount || 0, s.total || 0);
+      if (canSeeCost) {
+        row.push(
+          s.cogs != null ? s.cogs : '',
+          s.gross_profit != null ? s.gross_profit : '',
+          s.profit_margin_pct != null ? `${s.profit_margin_pct}%` : ''
+        );
+      }
+      row.push(s.payment_mode || 'cash', b.cash, b.upi, b.card);
+      rows.push(row);
     });
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -777,7 +788,8 @@ function _renderDetailPanel(data, docId) {
     ? new Date(data.timestamp.toDate()).toLocaleString(LOCALE, { dateStyle: 'medium', timeStyle: 'short' })
     : '—';
 
-  const hasCostInfo = (data.items || []).some(item => item.purchase_price != null || item.line_profit != null) || data.cogs != null;
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const hasCostInfo = canSeeCost && ((data.items || []).some(item => item.purchase_price != null || item.line_profit != null) || data.cogs != null);
 
   const itemRows = (data.items || []).map(item => {
     const qty = Number(item.qty || item.quantity || 0);
@@ -816,16 +828,18 @@ function _renderDetailPanel(data, docId) {
     </div>`;
   })() : '';
 
+  const canCustHistory = can(_rbac, 'customers.view');
   const customerSection = (data.customer_name || data.customer_phone) ? (() => {
-    const link = data.customer_phone
+    const canLink = Boolean(data.customer_phone && canCustHistory);
+    const link = canLink
       ? ` href="#/reports/customers/${encodeURIComponent(data.customer_phone)}" id="rpt-detail-cust-link"`
       : '';
-    const tag  = data.customer_phone ? 'a' : 'div';
-    return `<${tag} class="rpt-customer-row${data.customer_phone ? ' rpt-customer-row--link' : ''}"${link}>
+    const tag  = canLink ? 'a' : 'div';
+    return `<${tag} class="rpt-customer-row${canLink ? ' rpt-customer-row--link' : ''}"${link}>
       <span class="rpt-customer-icon">&#x1F464;</span>
       <span class="rpt-customer-name">${data.customer_name ? escapeHtml(data.customer_name) : ''}</span>
       ${data.customer_phone ? `<span class="rpt-customer-phone">${escapeHtml(data.customer_phone)}</span>` : ''}
-      ${data.customer_phone ? `<span class="rpt-customer-hist-hint">&#x2192; history</span>` : ''}
+      ${canLink ? `<span class="rpt-customer-hist-hint">&#x2192; history</span>` : ''}
     </${tag}>`;
   })() : '';
 
@@ -1128,11 +1142,8 @@ async function _injectEditZone(data, docId) {
   if (!zone) return;
 
   try {
-    const configRef = doc(db, 'shops', SHOP_ID, 'config', 'main');
-    const cfgSnap   = await getDoc(configRef);
-    const roles     = cfgSnap.exists() ? (cfgSnap.data().staff_roles || {}) : {};
-    const isOwner   = roles[auth.currentUser?.email] === 'owner';
-    if (!isOwner) return;
+    const rbac = _rbac || await getCurrentRBAC();
+    if (!can(rbac, 'sales.amend')) return;
   } catch (err) {
     console.warn('reports: role check failed', err);
     return;
@@ -1222,6 +1233,11 @@ export async function render(container, routeParam = null) {
   // Remove any detached overlay from a previous session
   const _oldOverlay = document.getElementById('rpt-detail-overlay');
   if (_oldOverlay) _oldOverlay.remove();
+  _rbac            = await getCurrentRBAC();
+  const canSales   = can(_rbac, 'reports.view');
+  const canCust    = can(_rbac, 'customers.view');
+  const canBatches = can(_rbac, 'batches.manage');
+
   _allDocs         = [];
   _filtered        = [];
   _lastDoc         = null;
@@ -1250,12 +1266,12 @@ export async function render(container, routeParam = null) {
     <div class="reports-screen">
       <!-- Tab bar -->
       <div class="rpt-tabs" role="tablist" aria-label="Reports sections">
-        <button class="rpt-tab rpt-tab--active" id="rpt-tab-sales"
-                role="tab" aria-selected="true" data-tab="sales">Sales</button>
-        <button class="rpt-tab" id="rpt-tab-customers"
-                role="tab" aria-selected="false" data-tab="customers">Customers</button>
-        <button class="rpt-tab" id="rpt-tab-batches"
-                role="tab" aria-selected="false" data-tab="batches">Batches</button>
+        ${canSales ? `<button class="rpt-tab rpt-tab--active" id="rpt-tab-sales"
+                role="tab" aria-selected="true" data-tab="sales">Sales</button>` : ''}
+        ${canCust ? `<button class="rpt-tab" id="rpt-tab-customers"
+                role="tab" aria-selected="false" data-tab="customers">Customers</button>` : ''}
+        ${canBatches ? `<button class="rpt-tab" id="rpt-tab-batches"
+                role="tab" aria-selected="false" data-tab="batches">Batches</button>` : ''}
       </div>
 
       <!-- Filter toolbar: search + toggle -->
@@ -1600,12 +1616,12 @@ export async function render(container, routeParam = null) {
 
   // ── Initial load ──────────────────────────────────────────────────────────
 
-  if (routeParam === 'batches') {
+  if (routeParam === 'batches' && canBatches) {
     _switchTab('batches', container);
-  } else if (routeParam === 'customers') {
+  } else if (routeParam === 'customers' && canCust) {
     _switchTab('customers', container);
     // load list — _switchTab calls _loadAllCustomers
-  } else if (routeParam && routeParam.startsWith('customers/')) {
+  } else if (routeParam && routeParam.startsWith('customers/') && canCust) {
     const phone = decodeURIComponent(routeParam.slice('customers/'.length));
     _switchTab('customers', container);
     const inp = container.querySelector('#rpt-cust-phone');
@@ -1622,8 +1638,12 @@ export async function render(container, routeParam = null) {
       console.error('Deep-link customer load failed', err);
       if (resultEl) resultEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Failed to load customer.</p>';
     }
-  } else {
+  } else if (canSales) {
     await _loadSales(true);
+  } else if (canCust) {
+    _switchTab('customers', container);
+  } else if (canBatches) {
+    _switchTab('batches', container);
   }
 }
 
@@ -1646,22 +1666,29 @@ async function _loadBatches(container) {
     const snap = await getDocs(q);
     const batches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
+    const canSeeCost = can(_rbac, 'cost_price.view');
     let totalCost = 0;
     let totalRealizedProfit = 0;
     let totalProjectedProfit = 0;
     let remainingStockVal = 0;
+    let totalQtyAll = 0;
+    let soldQtyAll  = 0;
 
     for (const b of batches) {
-      totalCost += Number(b.total_cost || 0);
-      totalRealizedProfit += Number(b.realized_profit || 0);
-      totalProjectedProfit += Number(b.projected_profit || 0);
-      for (const it of (b.items || [])) {
-        const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
-        remainingStockVal += rem * Number(it.unit_cost || 0);
+      totalQtyAll += Number(b.total_qty || 0);
+      soldQtyAll  += Number(b.sold_qty || 0);
+      if (canSeeCost) {
+        totalCost += Number(b.total_cost || 0);
+        totalRealizedProfit += Number(b.realized_profit || 0);
+        totalProjectedProfit += Number(b.projected_profit || 0);
+        for (const it of (b.items || [])) {
+          const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+          remainingStockVal += rem * Number(it.unit_cost || 0);
+        }
       }
     }
 
-    summaryEl.innerHTML = `
+    summaryEl.innerHTML = canSeeCost ? `
       <div class="stat-card" style="padding:12px;">
         <div class="stat-card-label">Total Batch Cost</div>
         <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(totalCost))}</div>
@@ -1681,6 +1708,17 @@ async function _loadBatches(container) {
         <div class="stat-card-label">Remaining Cost</div>
         <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(remainingStockVal))}</div>
         <div class="stat-card-sub">Unsold stock</div>
+      </div>
+    ` : `
+      <div class="stat-card" style="padding:12px;">
+        <div class="stat-card-label">Purchase Batches</div>
+        <div class="stat-card-value" style="font-size:1.15rem;">${batches.length}</div>
+        <div class="stat-card-sub">${totalQtyAll} units bought</div>
+      </div>
+      <div class="stat-card" style="padding:12px;">
+        <div class="stat-card-label">Units Sold</div>
+        <div class="stat-card-value" style="font-size:1.15rem;">${soldQtyAll} / ${totalQtyAll}</div>
+        <div class="stat-card-sub">${Math.max(0, totalQtyAll - soldQtyAll)} remaining</div>
       </div>
     `;
 
@@ -1703,8 +1741,9 @@ async function _loadBatches(container) {
             <td class="rpt-cell-right">${Number(it.qty_bought || 0)}</td>
             <td class="rpt-cell-right">${Number(it.qty_sold || 0)}</td>
             <td class="rpt-cell-right">${rem}</td>
-            <td class="rpt-cell-right">${escapeHtml(_fmt(it.unit_cost || 0))}</td>
-            <td class="rpt-cell-right" style="color:var(--success);font-weight:600;">${escapeHtml(_fmt(it.realized_profit || 0))}</td>
+            ${canSeeCost ? `
+              <td class="rpt-cell-right">${escapeHtml(_fmt(it.unit_cost || 0))}</td>
+              <td class="rpt-cell-right" style="color:var(--success);font-weight:600;">${escapeHtml(_fmt(it.realized_profit || 0))}</td>` : ''}
           </tr>
         `;
       }).join('');
@@ -1718,9 +1757,10 @@ async function _loadBatches(container) {
               <span style="margin-left:6px;">${statusBadge}</span>
             </div>
             <div style="display:flex;gap:14px;font-size:0.84rem;flex-wrap:wrap;align-items:center;">
-              <span>Cost: <strong>${escapeHtml(_fmt(b.total_cost || 0))}</strong></span>
-              <span>Earned: <strong style="color:var(--success);">${escapeHtml(_fmt(b.realized_profit || 0))}</strong></span>
-              <span>Proj: <strong>${escapeHtml(_fmt(b.projected_profit || 0))}</strong></span>
+              ${canSeeCost ? `
+                <span>Cost: <strong>${escapeHtml(_fmt(b.total_cost || 0))}</strong></span>
+                <span>Earned: <strong style="color:var(--success);">${escapeHtml(_fmt(b.realized_profit || 0))}</strong></span>
+                <span>Proj: <strong>${escapeHtml(_fmt(b.projected_profit || 0))}</strong></span>` : ''}
               <span style="color:var(--text-muted);">Sold ${Number(b.sold_qty || 0)}/${Number(b.total_qty || 0)}</span>
               ${!isSoldOut ? `<button type="button" class="btn btn-secondary btn-sm rpt-tag-batch-btn" data-tag-batch="${escapeHtml(b.id)}" style="padding:3px 10px;font-size:0.75rem;">+ Tag Items</button>` : ''}
             </div>
@@ -1730,12 +1770,17 @@ async function _loadBatches(container) {
               ? `<p style="font-size:0.82rem;color:var(--text-muted);margin:4px 0 0;">No items in this batch yet — click <strong>+ Tag Items</strong> or add items in Inventory.</p>`
               : `<table class="inv-table" style="font-size:0.82rem;table-layout:fixed;width:100%;">
                   <colgroup>
-                    <col style="width:35%;">
-                    <col style="width:11%;">
-                    <col style="width:11%;">
-                    <col style="width:11%;">
-                    <col style="width:16%;">
-                    <col style="width:16%;">
+                    ${canSeeCost ? `
+                      <col style="width:35%;">
+                      <col style="width:11%;">
+                      <col style="width:11%;">
+                      <col style="width:11%;">
+                      <col style="width:16%;">
+                      <col style="width:16%;">` : `
+                      <col style="width:52%;">
+                      <col style="width:16%;">
+                      <col style="width:16%;">
+                      <col style="width:16%;">`}
                   </colgroup>
                   <thead>
                     <tr>
@@ -1743,8 +1788,9 @@ async function _loadBatches(container) {
                       <th class="rpt-cell-right" style="text-align:right;">Bought</th>
                       <th class="rpt-cell-right" style="text-align:right;">Sold</th>
                       <th class="rpt-cell-right" style="text-align:right;">Left</th>
-                      <th class="rpt-cell-right" style="text-align:right;">Unit Cost</th>
-                      <th class="rpt-cell-right" style="text-align:right;">Earned Profit</th>
+                      ${canSeeCost ? `
+                        <th class="rpt-cell-right" style="text-align:right;">Unit Cost</th>
+                        <th class="rpt-cell-right" style="text-align:right;">Earned Profit</th>` : ''}
                     </tr>
                   </thead>
                   <tbody>${rowsHtml}</tbody>
@@ -1832,6 +1878,7 @@ async function _showTagItemsToBatchModal(batchDoc, container) {
         return;
       }
 
+      const canSeeCost = can(_rbac, 'cost_price.view');
       listWrap.innerHTML = filtered.map(it => {
         const checked = selectedMap.has(it.id);
         const sel = selectedMap.get(it.id);
@@ -1840,15 +1887,18 @@ async function _showTagItemsToBatchModal(batchDoc, container) {
         const unallocated = Math.max(0, stock - allocated);
         const qtyVal = sel ? sel.qty : (unallocated > 0 ? unallocated : stock);
         const costVal = sel ? sel.unitCost : Number(it.purchase_price || 0);
+        const gridCols = canSeeCost ? 'auto 1fr 75px 90px' : 'auto 1fr 75px';
         return `
-          <div class="tag-item-row" data-id="${escapeHtml(it.id)}" style="display:grid;grid-template-columns:auto 1fr 75px 90px;gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);">
+          <div class="tag-item-row" data-id="${escapeHtml(it.id)}" style="display:grid;grid-template-columns:${gridCols};gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);">
             <input type="checkbox" class="tag-cb" ${checked ? 'checked' : ''} style="accent-color:var(--theme-color);width:16px;height:16px;">
             <div style="min-width:0;">
               <div style="font-size:0.86rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.name || '')}</div>
               <div style="font-size:0.72rem;color:var(--text-muted);">Stock: ${stock} · Allocated: ${allocated}/${stock} · Sell: ${escapeHtml(_fmt(it.price || 0))}</div>
             </div>
             <input type="number" class="tag-qty" min="1" value="${qtyVal}" title="Qty" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">
-            <input type="number" class="tag-cost" min="0" step="0.01" value="${costVal}" title="Unit Cost" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">
+            ${canSeeCost
+              ? `<input type="number" class="tag-cost" min="0" step="0.01" value="${costVal}" title="Unit Cost" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">`
+              : ''}
           </div>
         `;
       }).join('');
@@ -1865,7 +1915,7 @@ async function _showTagItemsToBatchModal(batchDoc, container) {
             selectedMap.set(id, {
               item,
               qty: parseInt(qtyEl.value, 10) || 0,
-              unitCost: parseFloat(costEl.value) || 0
+              unitCost: costEl ? (parseFloat(costEl.value) || 0) : Number(item?.purchase_price || 0)
             });
           } else {
             selectedMap.delete(id);
@@ -1873,7 +1923,7 @@ async function _showTagItemsToBatchModal(batchDoc, container) {
         };
         cb.addEventListener('change', sync);
         qtyEl.addEventListener('input', sync);
-        costEl.addEventListener('input', sync);
+        if (costEl) costEl.addEventListener('input', sync);
       });
     };
 

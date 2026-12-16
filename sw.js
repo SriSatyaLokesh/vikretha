@@ -18,6 +18,8 @@ const APP_SHELL = [
   './shop.config.js',
   './styles/main.css',
   './lib/firebase-init.js',
+  './lib/costing.js',
+  './lib/rbac.js',
   './lib/modal.js',
   './lib/svg-chart.js',
   './lib/toast.js',

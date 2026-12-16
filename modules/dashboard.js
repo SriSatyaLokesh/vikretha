@@ -12,6 +12,7 @@ import {
 import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { attachExportMenu } from './export.js';
 import { drawAreaChart } from '../lib/svg-chart.js';
+import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 let _unsubSummary = null;
 
@@ -26,7 +27,7 @@ function _setSlot(container, id, text) {
   if (el) el.textContent = text;
 }
 
-async function _fetchAndRenderStats(container) {
+async function _fetchAndRenderStats(container, canSeeCost = false) {
   const now = new Date();
   const fmt = v => CURRENCY + v.toLocaleString(LOCALE, { minimumFractionDigits: 2 });
 
@@ -93,7 +94,7 @@ async function _fetchAndRenderStats(container) {
 
   const todayProfitEl = container.querySelector('#dash-today-profit');
   if (todayProfitEl) {
-    if (todayRev > 0 && todayProfit !== undefined) {
+    if (canSeeCost && todayRev > 0 && todayProfit !== undefined) {
       const marginPct = Math.round(((todayProfit / todayRev) * 100) * 10) / 10;
       todayProfitEl.textContent = `Profit: ${fmt(todayProfit)} (${marginPct}% margin)`;
       todayProfitEl.style.display = 'block';
@@ -104,7 +105,7 @@ async function _fetchAndRenderStats(container) {
 
   const monthProfitEl = container.querySelector('#dash-month-profit');
   if (monthProfitEl) {
-    if (monthRev > 0 && monthProfit !== undefined) {
+    if (canSeeCost && monthRev > 0 && monthProfit !== undefined) {
       const marginPct = Math.round(((monthProfit / monthRev) * 100) * 10) / 10;
       monthProfitEl.textContent = `Profit: ${fmt(monthProfit)} (${marginPct}% margin)`;
       monthProfitEl.style.display = 'block';
@@ -113,35 +114,37 @@ async function _fetchAndRenderStats(container) {
     }
   }
 
-  // -- Fetch today's batches for realized & projected batch profit --
-  let todayBatchRealizedProfit = 0;
-  let todayBatchProjProfit = 0;
-  let todayBatchDocsCount = 0;
-  let todayBatchDocsCost = 0;
-  try {
-    const bSnap = await getDocs(
-      query(collection(db, 'shops', SHOP_ID, 'batches'), where('date', '==', todayKey))
-    );
-    bSnap.forEach(d => {
-      const b = d.data();
-      todayBatchDocsCount += 1;
-      todayBatchDocsCost += Number(b.total_cost || 0);
-      todayBatchRealizedProfit += Number(b.realized_profit || 0);
-      todayBatchProjProfit += Number(b.projected_profit || 0);
-    });
-  } catch (e) { console.warn('[Dashboard] today batches read failed', e); }
+  // -- Fetch today's batches for realized & projected batch profit (only if cost_price.view) --
+  if (canSeeCost) {
+    let todayBatchRealizedProfit = 0;
+    let todayBatchProjProfit = 0;
+    let todayBatchDocsCount = 0;
+    let todayBatchDocsCost = 0;
+    try {
+      const bSnap = await getDocs(
+        query(collection(db, 'shops', SHOP_ID, 'batches'), where('date', '==', todayKey))
+      );
+      bSnap.forEach(d => {
+        const b = d.data();
+        todayBatchDocsCount += 1;
+        todayBatchDocsCost += Number(b.total_cost || 0);
+        todayBatchRealizedProfit += Number(b.realized_profit || 0);
+        todayBatchProjProfit += Number(b.projected_profit || 0);
+      });
+    } catch (e) { console.warn('[Dashboard] today batches read failed', e); }
 
-  const displayBatchCost = todayBatchDocsCount > 0 ? todayBatchDocsCost : todayBatchCost;
-  const displayBatchCt   = todayBatchDocsCount > 0 ? todayBatchDocsCount : todayBatchCt;
-  _setSlot(container, 'dash-batch-cost', fmt(displayBatchCost));
-  _setSlot(container, 'dash-batch-ct', displayBatchCt + ' batch' + (displayBatchCt !== 1 ? 'es' : ''));
-  const batchProfitEl = container.querySelector('#dash-batch-profit');
-  if (batchProfitEl) {
-    if (displayBatchCt > 0) {
-      batchProfitEl.textContent = `Earned: ${fmt(todayBatchRealizedProfit)} · Proj: ${fmt(todayBatchProjProfit)}`;
-      batchProfitEl.style.display = 'block';
-    } else {
-      batchProfitEl.style.display = 'none';
+    const displayBatchCost = todayBatchDocsCount > 0 ? todayBatchDocsCost : todayBatchCost;
+    const displayBatchCt   = todayBatchDocsCount > 0 ? todayBatchDocsCount : todayBatchCt;
+    _setSlot(container, 'dash-batch-cost', fmt(displayBatchCost));
+    _setSlot(container, 'dash-batch-ct', displayBatchCt + ' batch' + (displayBatchCt !== 1 ? 'es' : ''));
+    const batchProfitEl = container.querySelector('#dash-batch-profit');
+    if (batchProfitEl) {
+      if (displayBatchCt > 0) {
+        batchProfitEl.textContent = `Earned: ${fmt(todayBatchRealizedProfit)} · Proj: ${fmt(todayBatchProjProfit)}`;
+        batchProfitEl.style.display = 'block';
+      } else {
+        batchProfitEl.style.display = 'none';
+      }
     }
   }
 
@@ -191,10 +194,10 @@ function _buildMonthOptions(select) {
   }
 }
 
-async function _showMonthlyReport(container, year, month) {
+async function _showMonthlyReport(container, year, month, canSeeCost = false) {
   const revEl    = container.querySelector('#mr-revenue');
   const ctEl     = container.querySelector('#mr-count');
-  const profitEl = container.querySelector('#mr-profit');
+  const profitEl = canSeeCost ? container.querySelector('#mr-profit') : null;
   const top5El   = container.querySelector('#mr-top5');
   if (!revEl || !ctEl || !top5El) return;
   revEl.textContent = '...';
@@ -215,7 +218,7 @@ async function _showMonthlyReport(container, year, month) {
     const d = docSnap.data();
     totalRev    += d.total || 0;
     totalCt     += 1;
-    totalProfit += d.gross_profit || 0;
+    if (canSeeCost) totalProfit += d.gross_profit || 0;
     (d.items || []).forEach(item => {
       if (!productMap[item.item_id]) {
         productMap[item.item_id] = { name: item.name || item.item_id, revenue: 0 };
@@ -253,13 +256,19 @@ async function _showMonthlyReport(container, year, month) {
   });
 }
 
-export function render(container) {
+export async function render(container) {
   _unsubSummary?.();
+
+  const rbac = await getCurrentRBAC();
+  const canSeeCost    = can(rbac, 'cost_price.view');
+  const canCreateSale = can(rbac, 'billing.create');
+  const canExport     = can(rbac, 'exports.run');
 
   container.innerHTML = `
     <div id="dashboard-screen">
 
       <!-- New Sale CTA -->
+      ${canCreateSale ? `
       <div id="new-sale-card" class="new-sale-cta" role="button" tabindex="0" aria-label="Start a new sale">
         <div>
           <p class="new-sale-cta-text">Ready to record?</p>
@@ -270,7 +279,7 @@ export function render(container) {
             <path d="M12 5v14M5 12h14"/>
           </svg>
         </div>
-      </div>
+      </div>` : ''}
 
       <!-- Stats row -->
       <div class="section-header" style="margin-bottom:10px;">
@@ -304,6 +313,7 @@ export function render(container) {
           <div id="dash-month-ct" class="stat-card-sub">--</div>
           <div id="dash-month-profit" class="stat-card-sub" style="font-weight:600;color:var(--success);margin-top:2px;display:none;"></div>
         </div>
+        ${canSeeCost ? `
         <div class="stat-card" id="dash-batch-card" role="button" tabindex="0" style="cursor:pointer;" title="View purchase batches">
           <div class="stat-card-icon stat-card-icon-orange">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
@@ -312,7 +322,7 @@ export function render(container) {
           <div id="dash-batch-cost" class="stat-card-value">--</div>
           <div id="dash-batch-ct" class="stat-card-sub">--</div>
           <div id="dash-batch-profit" class="stat-card-sub" style="font-weight:600;color:var(--success);margin-top:2px;display:none;"></div>
-        </div>
+        </div>` : ''}
       </div>
 
       <!-- Sales trend charts (7-day + 30-day) -->
@@ -346,10 +356,11 @@ export function render(container) {
             <p class="monthly-stat-label">Sales</p>
             <p id="mr-count" class="monthly-stat-value">--</p>
           </div>
-          <div class="monthly-stat-box">
+          ${canSeeCost ? `
+          <div class="monthly-stat-box" id="mr-profit-box">
             <p class="monthly-stat-label">Gross Profit</p>
             <p id="mr-profit" class="monthly-stat-value">--</p>
-          </div>
+          </div>` : ''}
         </div>
         <div class="section-header" style="margin-bottom:10px;">
           <span class="section-title" style="font-size:0.875rem;">Top 5 Products</span>
@@ -364,11 +375,13 @@ export function render(container) {
 
   // New Sale card interactions
   const card = container.querySelector('#new-sale-card');
-  const goToSale = () => { window.location.hash = '#/billing'; };
-  card.addEventListener('click', goToSale);
-  card.addEventListener('keydown', e => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goToSale(); }
-  });
+  if (card) {
+    const goToSale = () => { window.location.hash = '#/billing'; };
+    card.addEventListener('click', goToSale);
+    card.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goToSale(); }
+    });
+  }
 
   const batchCard = container.querySelector('#dash-batch-card');
   if (batchCard) {
@@ -382,11 +395,11 @@ export function render(container) {
   // Monthly report: build picker + load current month
   _buildMonthOptions(container.querySelector('#dash-month-picker'));
   const now = new Date();
-  _showMonthlyReport(container, now.getFullYear(), now.getMonth());
+  _showMonthlyReport(container, now.getFullYear(), now.getMonth(), canSeeCost);
   container.querySelector('#dash-month-picker')
     ?.addEventListener('change', e => {
       const [y, m] = e.target.value.split('-').map(Number);
-      _showMonthlyReport(container, y, m);
+      _showMonthlyReport(container, y, m, canSeeCost);
     });
 
   // Firestore onSnapshot -- refresh stats when today's daily_summary doc changes
@@ -420,7 +433,7 @@ export function render(container) {
     _setSlot(container, 'dash-today-ct',  liveCt + ' sale' + (liveCt !== 1 ? 's' : ''));
     // ---------------------------------------------
 
-    _fetchAndRenderStats(container);
+    _fetchAndRenderStats(container, canSeeCost);
   }, { includeMetadataChanges: true });
 
   // Sync badge manual refresh
@@ -429,10 +442,12 @@ export function render(container) {
     syncBtn.addEventListener('click', () => {
       syncBtn.textContent = 'syncing…';
       syncBtn.disabled = true;
-      _fetchAndRenderStats(container).finally(() => { syncBtn.disabled = false; });
+      _fetchAndRenderStats(container, canSeeCost).finally(() => { syncBtn.disabled = false; });
     });
   }
 
-  // Wire export menu (Phase 7)
-  attachExportMenu(container);
+  // Wire export menu (only if exports.run permitted)
+  if (canExport) {
+    attachExportMenu(container, rbac);
+  }
 }
