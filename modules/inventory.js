@@ -742,11 +742,16 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   qtyWrap.appendChild(qtyLbl);
   qtyWrap.appendChild(qtyInput);
 
+  const sellingGstPct  = _gstConfig.sellingGstPct;
+  const purchaseGstPct = _gstConfig.purchaseGstPct;
+
   // Restock Assistant (Edit mode — requires cost_price.view because it computes WAC)
   let restockBox = null;
   let restockBtn = null;
   let addQtyEl = null;
   let batchCostEl = null;
+  let restockGstCb = null;
+  let restockGstPreview = null;
   let previewEl = null;
   let applyBtn = null;
   let logBatchCb = null;
@@ -776,6 +781,11 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
         <div>
           <label style="font-size:0.75rem;color:var(--text-secondary);display:block;margin-bottom:4px;">Batch Cost Price (₹)</label>
           <input id="restock-batch-cost" type="number" min="0" step="0.01" placeholder="e.g. 110" style="${_inputStyle('height:36px;font-size:0.85rem;')}" />
+          <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:0.76rem;color:var(--text-secondary);cursor:pointer;user-select:none;">
+            <input type="checkbox" id="restock-gst-cb" style="width:14px;height:14px;accent-color:var(--theme-color);cursor:pointer;" />
+            <span>Add GST (+${purchaseGstPct}%)</span>
+          </label>
+          <div id="restock-gst-preview" style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;display:none;"></div>
         </div>
       </div>
       <div id="restock-preview-text" style="font-size:0.75rem;color:var(--text-muted);margin-top:8px;line-height:1.4;">
@@ -799,6 +809,8 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 
     addQtyEl = restockBox.querySelector('#restock-add-qty');
     batchCostEl = restockBox.querySelector('#restock-batch-cost');
+    restockGstCb = restockBox.querySelector('#restock-gst-cb');
+    restockGstPreview = restockBox.querySelector('#restock-gst-preview');
     previewEl = restockBox.querySelector('#restock-preview-text');
     logBatchCb = restockBox.querySelector('#restock-log-batch');
     restockBatchWrap = restockBox.querySelector('#restock-batch-picker-wrap');
@@ -838,9 +850,6 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   priceGridWrap.style.cssText = canSeeCost
     ? 'display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:6px;'
     : 'display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:14px;';
-
-  const sellingGstPct  = _gstConfig.sellingGstPct;
-  const purchaseGstPct = _gstConfig.purchaseGstPct;
 
   const priceCol = document.createElement('div');
   const priceLbl = document.createElement('label');
@@ -998,11 +1007,27 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
       });
     });
 
+    const _getEffectiveRestockCost = () => {
+      const raw = parseFloat(batchCostEl.value);
+      if (isNaN(raw) || raw < 0) return NaN;
+      return restockGstCb?.checked ? applyGst(raw, purchaseGstPct) : Math.round(raw * 100) / 100;
+    };
+
     const updateRestockCalc = () => {
       const addQ = parseInt(addQtyEl.value, 10);
-      const addC = parseFloat(batchCostEl.value);
+      const rawAddC = parseFloat(batchCostEl.value);
+      const addC = _getEffectiveRestockCost();
       const curQ = parseInt(qtyInput.value, 10) || 0;
       const curC = _getEffectivePurchasePrice() || 0;
+
+      if (restockGstPreview) {
+        if (restockGstCb?.checked && !isNaN(rawAddC) && rawAddC >= 0) {
+          restockGstPreview.style.display = 'block';
+          restockGstPreview.textContent = `Final: ${CURRENCY}${addC.toFixed(2)} (incl. ${purchaseGstPct}% GST)`;
+        } else {
+          restockGstPreview.style.display = 'none';
+        }
+      }
 
       if (addQ > 0 && !isNaN(addC) && addC >= 0) {
         const newCost = computeWAC(curQ, curC, addQ, addC);
@@ -1017,10 +1042,11 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 
     addQtyEl.addEventListener('input', updateRestockCalc);
     batchCostEl.addEventListener('input', updateRestockCalc);
+    restockGstCb?.addEventListener('change', updateRestockCalc);
 
     applyBtn.addEventListener('click', () => {
       const addQ = parseInt(addQtyEl.value, 10);
-      const addC = parseFloat(batchCostEl.value);
+      const addC = _getEffectiveRestockCost();
       const curQ = parseInt(qtyInput.value, 10) || 0;
       const curC = _getEffectivePurchasePrice() || 0;
       if (addQ > 0 && !isNaN(addC) && addC >= 0) {
@@ -1046,6 +1072,8 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
         restockBtn.innerHTML = '<span>📦</span> <span>+ Restock Assistant</span>';
         addQtyEl.value = '';
         batchCostEl.value = '';
+        if (restockGstCb) restockGstCb.checked = false;
+        if (restockGstPreview) restockGstPreview.style.display = 'none';
         applyBtn.disabled = true;
       }
     });
