@@ -43,10 +43,36 @@ let _rptXLSX = null;
 
 // ── Advanced filter state ─────────────────────────────────────────────────────
 let _payFilter      = 'all';    // 'all' | 'cash' | 'upi' | 'card' | 'split'
-let _sortOrder      = 'newest'; // 'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'items_desc' | 'items_asc'
-let _amtMin         = null;     // number or null
-let _amtMax         = null;     // number or null
+let _sortOrder      = 'newest'; // 'newest' | 'oldest' | 'amount_desc' | 'amount_asc' | 'items_desc' | 'items_asc' | 'profit_desc' | 'profit_asc' | 'cost_desc' | 'cost_asc'
+let _amtMin         = null;     // Sold Price min
+let _amtMax         = null;     // Sold Price max
+let _costMin        = null;     // Purchase Cost min
+let _costMax        = null;     // Purchase Cost max
+let _profitMin      = null;     // Profit min
+let _profitMax      = null;     // Profit max
+let _profitStatus   = 'all';    // 'all' | 'profit' | 'loss'
+let _batchFilter    = 'all';    // 'all' | batch_doc_id
+let _batchesCache   = null;     // cached [{ id, label, date }] for Sales batch filter
 let _filterPanelOpen = false;
+
+// ── Batches tab state ─────────────────────────────────────────────────────────
+let _allBatches           = [];
+let _filteredBatches      = [];
+let _batchesLoaded        = false;
+let _batchFilterPanelOpen = false;
+let _batchStatusFilter    = 'all';    // 'all' | 'open' | 'sold_out'
+let _batchFromDate        = null;
+let _batchToDate          = null;
+let _batchSortOrder       = 'newest'; // 'newest' | 'oldest' | 'sold_desc' | 'sold_asc' | 'cost_desc' | 'cost_asc' | 'profit_desc' | 'profit_asc'
+let _batchCostMin         = null;
+let _batchCostMax         = null;
+let _batchSoldMin         = null;
+let _batchSoldMax         = null;
+let _batchProfitMin       = null;
+let _batchProfitMax       = null;
+let _batchProfitStatus    = 'all';    // 'all' | 'profit' | 'loss'
+let _batchSearchTimer     = null;
+let _activeInfoBtn        = null;
 
 // ── Customers tab state ───────────────────────────────────────────────────────
 let _activeTab       = 'sales';   // 'sales' | 'customers'
@@ -107,6 +133,139 @@ function _getSalePaymentBreakdown(s) {
   }
 
   return { cash: total, upi: 0, card: 0 };
+}
+
+function _infoBtn(title, desc, formula) {
+  return `<button type="button" class="rpt-info-btn"
+    data-info-title="${escapeHtml(title)}"
+    data-info-desc="${escapeHtml(desc)}"
+    data-info-formula="${escapeHtml(formula)}"
+    aria-label="Info: ${escapeHtml(title)}"
+    aria-expanded="false">i</button>`;
+}
+
+function _closeInfoPopover() {
+  const pop = document.getElementById('rpt-info-popover');
+  if (pop) pop.classList.remove('rpt-info-popover--open');
+  if (_activeInfoBtn) {
+    _activeInfoBtn.setAttribute('aria-expanded', 'false');
+    _activeInfoBtn = null;
+  }
+}
+
+function _bindInfoPopover(container) {
+  const pop = container.querySelector('#rpt-info-popover');
+  if (!pop) return;
+
+  container.addEventListener('click', e => {
+    const btn = e.target.closest('.rpt-info-btn');
+    if (!btn) {
+      if (!e.target.closest('#rpt-info-popover')) _closeInfoPopover();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (_activeInfoBtn === btn && pop.classList.contains('rpt-info-popover--open')) {
+      _closeInfoPopover();
+      return;
+    }
+    if (_activeInfoBtn) _activeInfoBtn.setAttribute('aria-expanded', 'false');
+
+    _activeInfoBtn = btn;
+    btn.setAttribute('aria-expanded', 'true');
+    pop.innerHTML = `
+      <div class="rpt-info-popover-title">${escapeHtml(btn.dataset.infoTitle || '')}</div>
+      <div class="rpt-info-popover-desc">${escapeHtml(btn.dataset.infoDesc || '')}</div>
+      ${btn.dataset.infoFormula ? `<div class="rpt-info-popover-formula">${escapeHtml(btn.dataset.infoFormula)}</div>` : ''}
+    `;
+    pop.classList.add('rpt-info-popover--open');
+
+    const rect = btn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    let top = rect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - 12) {
+      top = Math.max(12, rect.top - popRect.height - 6);
+    }
+    let left = rect.left - (popRect.width / 2) + (rect.width / 2);
+    left = Math.max(12, Math.min(left, window.innerWidth - popRect.width - 12));
+    pop.style.top = `${top}px`;
+    pop.style.left = `${left}px`;
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && pop.classList.contains('rpt-info-popover--open')) {
+      _closeInfoPopover();
+    }
+  });
+}
+
+function _getSaleCost(s) {
+  if (s?.cogs != null) return +(Number(s.cogs) || 0).toFixed(2);
+  return +((s?.items || []).reduce((sum, it) => {
+    const qty = Number(it.qty || it.quantity || 0);
+    const pp  = Number(it.purchase_price || 0);
+    return sum + qty * pp;
+  }, 0)).toFixed(2);
+}
+
+function _getSaleProfit(s) {
+  if (s?.gross_profit != null) return +(Number(s.gross_profit) || 0).toFixed(2);
+  return +(Number(s?.total || 0) - _getSaleCost(s)).toFixed(2);
+}
+
+function _getSaleBatchIds(s) {
+  const ids = new Set();
+  for (const it of (s?.items || [])) {
+    for (const alloc of (it.batch_allocations || [])) {
+      if (alloc.batch_doc_id) ids.add(String(alloc.batch_doc_id));
+      if (alloc.batch_id) ids.add(String(alloc.batch_id));
+    }
+  }
+  return ids;
+}
+
+function _getBatchMetrics(b) {
+  const items = Array.isArray(b?.items) ? b.items : [];
+  const soldCost = b?.realized_cogs != null
+    ? +(Number(b.realized_cogs) || 0).toFixed(2)
+    : +(items.reduce((s, it) => s + Number(it.qty_sold || 0) * Number(it.unit_cost || 0), 0)).toFixed(2);
+  const soldPrice = b?.realized_revenue != null
+    ? +(Number(b.realized_revenue) || 0).toFixed(2)
+    : +(items.reduce((s, it) => s + Number(it.realized_revenue || 0), 0)).toFixed(2);
+  const earnedProfit = b?.realized_profit != null
+    ? +(Number(b.realized_profit) || 0).toFixed(2)
+    : +(soldPrice - soldCost).toFixed(2);
+  const totalCost = +(Number(b?.total_cost || 0)).toFixed(2);
+  const projectedProfit = +(Number(b?.projected_profit || 0)).toFixed(2);
+  const remainingCost = +(items.reduce((s, it) => {
+    const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+    return s + Math.max(0, rem) * Number(it.unit_cost || 0);
+  }, 0)).toFixed(2);
+  return { soldCost, soldPrice, earnedProfit, totalCost, projectedProfit, remainingCost };
+}
+
+async function _populateSalesBatchDropdown(container) {
+  const sel = container.querySelector('#rpt-batch-filter');
+  if (!sel) return;
+  try {
+    if (!_batchesCache) {
+      const snap = await getDocs(query(collection(db, 'shops', SHOP_ID, 'batches'), orderBy('date', 'desc'), limit(100)));
+      _batchesCache = snap.docs.map(d => ({
+        id: d.id,
+        batch_id: d.data().batch_id || d.id,
+        label: d.data().label || d.data().batch_id || d.id,
+        date: d.data().date || ''
+      }));
+    }
+    const current = _batchFilter;
+    sel.innerHTML = `<option value="all">All Batches</option>` + _batchesCache.map(b =>
+      `<option value="${escapeHtml(b.id)}">${escapeHtml(b.label)}${b.date ? ` (${escapeHtml(b.date)})` : ''}</option>`
+    ).join('');
+    sel.value = current;
+  } catch (err) {
+    console.warn('[Reports] Could not load batches for sales filter', err);
+  }
 }
 
 // ── Tab switching ─────────────────────────────────────────────────────────────
@@ -204,11 +363,16 @@ async function _loadSales(reset = true) {
 // ── Filter helpers ────────────────────────────────────────────────────────────
 
 function _hasAdvancedFilters() {
-  return _payFilter !== 'all' || _amtMin != null || _amtMax != null || _sortOrder !== 'newest';
+  return _payFilter !== 'all' || _batchFilter !== 'all' ||
+         _amtMin != null || _amtMax != null ||
+         _costMin != null || _costMax != null ||
+         _profitMin != null || _profitMax != null || _profitStatus !== 'all' ||
+         _sortOrder !== 'newest';
 }
 
 function _applyAllFilters() {
   const q = (document.getElementById('rpt-search')?.value ?? '').trim().toLowerCase();
+  const canSeeCost = can(_rbac, 'cost_price.view');
 
   // 1. Payment filter
   let docs = _allDocs.filter(docSnap => {
@@ -216,7 +380,16 @@ function _applyAllFilters() {
     return String(docSnap.data().payment_mode || 'cash').trim().toLowerCase() === _payFilter;
   });
 
-  // 2. Amount range filter
+  // 2. Batch filter (matches item.batch_allocations)
+  if (_batchFilter !== 'all') {
+    const selectedBatch = (_batchesCache || []).find(b => b.id === _batchFilter);
+    docs = docs.filter(d => {
+      const ids = _getSaleBatchIds(d.data());
+      return ids.has(_batchFilter) || (selectedBatch?.batch_id && ids.has(selectedBatch.batch_id));
+    });
+  }
+
+  // 3. Sold price (amount) range filter
   if (_amtMin != null && !isNaN(_amtMin)) {
     docs = docs.filter(d => (d.data().total || 0) >= _amtMin);
   }
@@ -224,7 +397,28 @@ function _applyAllFilters() {
     docs = docs.filter(d => (d.data().total || 0) <= _amtMax);
   }
 
-  // 3. Text search
+  // 4. Purchase cost & Profit filters (cost_price.view only)
+  if (canSeeCost) {
+    if (_costMin != null && !isNaN(_costMin)) {
+      docs = docs.filter(d => _getSaleCost(d.data()) >= _costMin);
+    }
+    if (_costMax != null && !isNaN(_costMax)) {
+      docs = docs.filter(d => _getSaleCost(d.data()) <= _costMax);
+    }
+    if (_profitMin != null && !isNaN(_profitMin)) {
+      docs = docs.filter(d => _getSaleProfit(d.data()) >= _profitMin);
+    }
+    if (_profitMax != null && !isNaN(_profitMax)) {
+      docs = docs.filter(d => _getSaleProfit(d.data()) <= _profitMax);
+    }
+    if (_profitStatus === 'profit') {
+      docs = docs.filter(d => _getSaleProfit(d.data()) >= 0);
+    } else if (_profitStatus === 'loss') {
+      docs = docs.filter(d => _getSaleProfit(d.data()) < 0);
+    }
+  }
+
+  // 5. Text search
   if (q) {
     docs = docs.filter(docSnap => {
       const data = docSnap.data();
@@ -242,7 +436,7 @@ function _applyAllFilters() {
     });
   }
 
-  // 4. Sort
+  // 6. Sort
   if (_sortOrder !== 'newest') {
     docs = [...docs];
     if (_sortOrder === 'oldest') {
@@ -251,6 +445,14 @@ function _applyAllFilters() {
       docs.sort((a, b) => (b.data().total || 0) - (a.data().total || 0));
     } else if (_sortOrder === 'amount_asc') {
       docs.sort((a, b) => (a.data().total || 0) - (b.data().total || 0));
+    } else if (_sortOrder === 'cost_desc' && canSeeCost) {
+      docs.sort((a, b) => _getSaleCost(b.data()) - _getSaleCost(a.data()));
+    } else if (_sortOrder === 'cost_asc' && canSeeCost) {
+      docs.sort((a, b) => _getSaleCost(a.data()) - _getSaleCost(b.data()));
+    } else if (_sortOrder === 'profit_desc' && canSeeCost) {
+      docs.sort((a, b) => _getSaleProfit(b.data()) - _getSaleProfit(a.data()));
+    } else if (_sortOrder === 'profit_asc' && canSeeCost) {
+      docs.sort((a, b) => _getSaleProfit(a.data()) - _getSaleProfit(b.data()));
     } else if (_sortOrder === 'items_desc') {
       const qty = d => (d.data().items || []).reduce((s, i) => s + (i.quantity || i.qty || 0), 0);
       docs.sort((a, b) => qty(b) - qty(a));
@@ -272,23 +474,32 @@ function _renderStats() {
     return;
   }
 
+  const canSeeCost = can(_rbac, 'cost_price.view');
   let totalRev  = 0;
+  let totalCost = 0;
+  let totalProfit = 0;
   let cashTotal = 0, upiTotal = 0, cardTotal = 0;
 
   _filtered.forEach(docSnap => {
     const s = docSnap.data();
     const t = +(Number(s.total || 0).toFixed(2));
     totalRev += t;
+    if (canSeeCost) {
+      totalCost += _getSaleCost(s);
+      totalProfit += _getSaleProfit(s);
+    }
     const b = _getSalePaymentBreakdown(s);
     cashTotal += b.cash;
     upiTotal  += b.upi;
     cardTotal += b.card;
   });
 
-  totalRev  = +(totalRev.toFixed(2));
-  cashTotal = +(cashTotal.toFixed(2));
-  upiTotal  = +(upiTotal.toFixed(2));
-  cardTotal = +(cardTotal.toFixed(2));
+  totalRev    = +(totalRev.toFixed(2));
+  totalCost   = +(totalCost.toFixed(2));
+  totalProfit = +(totalProfit.toFixed(2));
+  cashTotal   = +(cashTotal.toFixed(2));
+  upiTotal    = +(upiTotal.toFixed(2));
+  cardTotal   = +(cardTotal.toFixed(2));
 
   // Guarantee payment breakdown strictly tallies with total revenue
   const diff = +(totalRev - (cashTotal + upiTotal + cardTotal)).toFixed(2);
@@ -297,15 +508,33 @@ function _renderStats() {
   }
 
   const avg = _filtered.length ? totalRev / _filtered.length : 0;
+  const marginPct = totalRev > 0 ? +((totalProfit / totalRev) * 100).toFixed(1) : 0;
 
   let html =
-    `<span class="rpt-stat-chip"><strong>${_filtered.length}</strong>&nbsp;sale${_filtered.length !== 1 ? 's' : ''}</span>` +
-    `<span class="rpt-stat-chip rpt-stat-total">Total&nbsp;<strong>${_fmt(totalRev)}</strong></span>` +
-    `<span class="rpt-stat-chip rpt-stat-avg">Avg&nbsp;<strong>${_fmt(avg)}</strong></span>`;
+    `<span class="rpt-stat-chip rpt-stat-chip--calc">
+      <span class="rpt-calc-head"><span class="rpt-calc-label">Sales</span>${_infoBtn('Total Sales', 'Total number of bills matching your current filters.', 'Count of filtered sales bills')}</span>
+      <strong>${_filtered.length} sale${_filtered.length !== 1 ? 's' : ''}</strong>
+    </span>` +
+    (canSeeCost ? `<span class="rpt-stat-chip rpt-stat-chip--calc rpt-stat-cost">
+      <span class="rpt-calc-head"><span class="rpt-calc-label">Purchase Cost</span>${_infoBtn('Purchase Cost (COGS)', 'Total purchase cost of the items sold in these bills.', 'Σ(Item Purchase Price × Qty Sold)')}</span>
+      <strong>${_fmt(totalCost)}</strong>
+    </span>` : '') +
+    `<span class="rpt-stat-chip rpt-stat-chip--calc rpt-stat-total">
+      <span class="rpt-calc-head"><span class="rpt-calc-label">Sold Price</span>${_infoBtn('Sold Price (Revenue)', 'Total final amount billed to customers after discounts.', 'Σ(Bill Total)')}</span>
+      <strong>${_fmt(totalRev)}</strong>
+    </span>` +
+    (canSeeCost ? `<span class="rpt-stat-chip rpt-stat-chip--calc ${totalProfit >= 0 ? 'rpt-stat-profit' : 'rpt-stat-loss'}">
+      <span class="rpt-calc-head"><span class="rpt-calc-label">Profit</span>${_infoBtn('Gross Profit & Margin', 'Profit earned on sold items before shop operating expenses.', 'Sold Price − Purchase Cost  |  Margin % = (Profit ÷ Sold Price) × 100')}</span>
+      <strong>${_fmt(totalProfit)} (${marginPct}%)</strong>
+    </span>` : '') +
+    `<span class="rpt-stat-chip rpt-stat-chip--calc rpt-stat-avg">
+      <span class="rpt-calc-head"><span class="rpt-calc-label">Avg Sale</span>${_infoBtn('Average Sale', 'Average billed value per sale.', 'Total Sold Price ÷ Number of Sales')}</span>
+      <strong>${_fmt(avg)}</strong>
+    </span>`;
 
-  if (cashTotal > 0) html += `<span class="rpt-stat-chip rpt-stat-cash">Cash&nbsp;<strong>${_fmt(cashTotal)}</strong></span>`;
-  if (upiTotal  > 0) html += `<span class="rpt-stat-chip rpt-stat-upi">UPI&nbsp;<strong>${_fmt(upiTotal)}</strong></span>`;
-  if (cardTotal > 0) html += `<span class="rpt-stat-chip rpt-stat-card">Card&nbsp;<strong>${_fmt(cardTotal)}</strong></span>`;
+  if (cashTotal > 0) html += `<span class="rpt-stat-chip rpt-stat-chip--calc rpt-stat-cash"><span class="rpt-calc-head"><span class="rpt-calc-label">Cash</span>${_infoBtn('Cash Collected', 'Total collected in cash across filtered bills, including split bills.', 'Σ(Cash Portion per Bill)')}</span><strong>${_fmt(cashTotal)}</strong></span>`;
+  if (upiTotal  > 0) html += `<span class="rpt-stat-chip rpt-stat-chip--calc rpt-stat-upi"><span class="rpt-calc-head"><span class="rpt-calc-label">UPI</span>${_infoBtn('UPI Collected', 'Total collected via UPI across filtered bills, including split bills.', 'Σ(UPI Portion per Bill)')}</span><strong>${_fmt(upiTotal)}</strong></span>`;
+  if (cardTotal > 0) html += `<span class="rpt-stat-chip rpt-stat-chip--calc rpt-stat-card"><span class="rpt-calc-head"><span class="rpt-calc-label">Card</span>${_infoBtn('Card Collected', 'Total collected via Card across filtered bills, including split bills.', 'Σ(Card Portion per Bill)')}</span><strong>${_fmt(cardTotal)}</strong></span>`;
 
   statsEl.style.display = 'flex';
   statsEl.innerHTML = html;
@@ -365,13 +594,38 @@ function _renderActiveChips() {
   if (_payFilter !== 'all') {
     chips.push({ label: { cash: 'Cash', upi: 'UPI', card: 'Card', split: 'Split' }[_payFilter] || _payFilter, key: 'pay', cls: 'rpt-chip--pay' });
   }
+  if (_batchFilter !== 'all') {
+    const bObj = (_batchesCache || []).find(b => b.id === _batchFilter);
+    chips.push({ label: 'Batch: ' + (bObj?.label || _batchFilter), key: 'batch', cls: 'rpt-chip--batch' });
+  }
   if (_amtMin != null || _amtMax != null) {
     const min = _amtMin != null ? '₹' + _amtMin : '';
     const max = _amtMax != null ? '₹' + _amtMax : '';
-    chips.push({ label: (min && max) ? min + '–' + max : min ? '≥' + min : '≤' + max, key: 'amt', cls: 'rpt-chip--amt' });
+    chips.push({ label: 'Sold: ' + ((min && max) ? min + '–' + max : min ? '≥' + min : '≤' + max), key: 'amt', cls: 'rpt-chip--amt' });
+  }
+  if (can(_rbac, 'cost_price.view')) {
+    if (_costMin != null || _costMax != null) {
+      const min = _costMin != null ? '₹' + _costMin : '';
+      const max = _costMax != null ? '₹' + _costMax : '';
+      chips.push({ label: 'Cost: ' + ((min && max) ? min + '–' + max : min ? '≥' + min : '≤' + max), key: 'cost', cls: 'rpt-chip--amt' });
+    }
+    if (_profitMin != null || _profitMax != null) {
+      const min = _profitMin != null ? '₹' + _profitMin : '';
+      const max = _profitMax != null ? '₹' + _profitMax : '';
+      chips.push({ label: 'Profit: ' + ((min && max) ? min + '–' + max : min ? '≥' + min : '≤' + max), key: 'profit', cls: 'rpt-chip--profit' });
+    }
+    if (_profitStatus !== 'all') {
+      chips.push({ label: _profitStatus === 'profit' ? 'Profitable' : 'Loss', key: 'profitStatus', cls: 'rpt-chip--profit' });
+    }
   }
   if (_sortOrder !== 'newest') {
-    const sortMap = { oldest: 'Oldest first', amount_desc: 'Amt ↓', amount_asc: 'Amt ↑', items_desc: 'Items ↓', items_asc: 'Items ↑' };
+    const sortMap = {
+      oldest: 'Oldest first',
+      amount_desc: 'Sold ↓', amount_asc: 'Sold ↑',
+      cost_desc: 'Cost ↓', cost_asc: 'Cost ↑',
+      profit_desc: 'Profit ↓', profit_asc: 'Profit ↑',
+      items_desc: 'Items ↓', items_asc: 'Items ↑'
+    };
     chips.push({ label: sortMap[_sortOrder] || _sortOrder, key: 'sort', cls: 'rpt-chip--sort' });
   }
 
@@ -400,10 +654,16 @@ function _renderActiveChips() {
 
 function _updateFilterBadge() {
   let count = 0;
-  if (_fromDate || _toDate)               count++;
-  if (_payFilter !== 'all')               count++;
-  if (_amtMin != null || _amtMax != null) count++;
-  if (_sortOrder !== 'newest')            count++;
+  if (_fromDate || _toDate)                 count++;
+  if (_payFilter !== 'all')                 count++;
+  if (_batchFilter !== 'all')               count++;
+  if (_amtMin != null || _amtMax != null)   count++;
+  if (can(_rbac, 'cost_price.view')) {
+    if (_costMin != null || _costMax != null)     count++;
+    if (_profitMin != null || _profitMax != null) count++;
+    if (_profitStatus !== 'all')                  count++;
+  }
+  if (_sortOrder !== 'newest')              count++;
   const badge = document.getElementById('rpt-filter-badge');
   if (badge) {
     badge.textContent = count;
@@ -445,7 +705,7 @@ async function _exportFiltered(btn) {
     const header = ['Sale ID', 'Date', 'Customer'];
     if (canSeePii) header.push('Phone');
     header.push('Items', 'Qty', 'Subtotal', 'Discount', 'Total');
-    if (canSeeCost) header.push('COGS', 'Gross Profit', 'Margin %');
+    if (canSeeCost) header.push('Purchase Cost (COGS)', 'Gross Profit', 'Margin %');
     header.push('Payment Mode', 'Cash', 'UPI', 'Card');
 
     const rows = [header];
@@ -464,11 +724,12 @@ async function _exportFiltered(btn) {
       if (canSeePii) row.push(s.customer_phone || '');
       row.push(itemsText, totalQty, s.subtotal || 0, s.discount || 0, s.total || 0);
       if (canSeeCost) {
-        row.push(
-          s.cogs != null ? s.cogs : '',
-          s.gross_profit != null ? s.gross_profit : '',
-          s.profit_margin_pct != null ? `${s.profit_margin_pct}%` : ''
-        );
+        const costVal = _getSaleCost(s);
+        const profVal = _getSaleProfit(s);
+        const marginVal = s.profit_margin_pct != null
+          ? s.profit_margin_pct
+          : (s.total > 0 ? +((profVal / s.total) * 100).toFixed(1) : 0);
+        row.push(costVal, profVal, `${marginVal}%`);
       }
       row.push(s.payment_mode || 'cash', b.cash, b.upi, b.card);
       rows.push(row);
@@ -489,19 +750,21 @@ async function _exportFiltered(btn) {
 // ── Search & render ───────────────────────────────────────────────────────────
 
 function _renderRows() {
-  const tbody  = document.getElementById('rpt-tbody');
+  const tbody   = document.getElementById('rpt-tbody');
   const emptyEl = document.getElementById('rpt-empty');
   if (!tbody) return;
 
   if (_filtered.length === 0) {
     tbody.innerHTML = '';
     if (emptyEl) emptyEl.style.display = 'block';
+    _renderStats();
     return;
   }
 
   if (emptyEl) emptyEl.style.display = 'none';
 
   _renderStats();
+  const canSeeCost = can(_rbac, 'cost_price.view');
 
   tbody.innerHTML = _filtered.map(docSnap => {
     const data = docSnap.data();
@@ -515,11 +778,24 @@ function _renderRows() {
     const amount   = _fmt(data.total);
     const badge    = data.editedAt ? ' <span class="rpt-amended-badge" title="Amended">✏</span>' : '';
 
+    let costProfitCells = '';
+    if (canSeeCost) {
+      const costVal = _getSaleCost(data);
+      const profVal = _getSaleProfit(data);
+      const profColor = profVal >= 0 ? 'var(--success)' : 'var(--danger)';
+      costProfitCells = `
+        <td class="rpt-cell-right rpt-dim">${escapeHtml(_fmt(costVal))}</td>
+        <td class="rpt-amount-cell">${escapeHtml(amount)}${badge}</td>
+        <td class="rpt-cell-right" style="font-weight:600;color:${profColor};">${escapeHtml(_fmt(profVal))}</td>`;
+    } else {
+      costProfitCells = `<td class="rpt-amount-cell">${escapeHtml(amount)}${badge}</td>`;
+    }
+
     return `<tr data-doc-id="${escapeHtml(docSnap.id)}" tabindex="0" role="button" aria-label="View sale ${escapeHtml(data.saleId || docSnap.id)}">
       <td><span class="rpt-date-primary">${escapeHtml(datePart)}</span><span class="rpt-date-time">${escapeHtml(timePart)}</span></td>
       <td class="rpt-sale-id">${escapeHtml(data.saleId || docSnap.id)}</td>
       <td>${customer}</td>
-      <td class="rpt-amount-cell">${escapeHtml(amount)}${badge}</td>
+      ${costProfitCells}
     </tr>`;
   }).join('');
 }
@@ -609,11 +885,11 @@ function _renderCustomerSummary(container) {
   const avgSpend = totalCust > 0 ? totalBilled / totalCust : 0;
 
   sumEl.innerHTML = `
-    <div class="rpt-stat-pill"><span class="rpt-stat-label">Customers</span><strong>${totalCust}</strong></div>
-    <div class="rpt-stat-pill"><span class="rpt-stat-label">Total Sales</span><strong>${totalSales}</strong></div>
-    <div class="rpt-stat-pill"><span class="rpt-stat-label">Total Billed</span><strong>${escapeHtml(_fmt(totalBilled))}</strong></div>
-    <div class="rpt-stat-pill"><span class="rpt-stat-label">Repeat</span><strong>${repeatCust}</strong></div>
-    <div class="rpt-stat-pill"><span class="rpt-stat-label">Avg / Customer</span><strong>${escapeHtml(_fmt(avgSpend))}</strong></div>
+    <div class="rpt-stat-pill"><div class="rpt-calc-head"><span class="rpt-stat-label">Customers</span>${_infoBtn('Total Customers', 'Total number of customer profiles in the directory.', 'Count of customer records')}</div><strong>${totalCust}</strong></div>
+    <div class="rpt-stat-pill"><div class="rpt-calc-head"><span class="rpt-stat-label">Total Sales</span>${_infoBtn('Total Customer Sales', 'Total number of bills linked to customers.', 'Σ(Customer Sales Count)')}</div><strong>${totalSales}</strong></div>
+    <div class="rpt-stat-pill"><div class="rpt-calc-head"><span class="rpt-stat-label">Total Billed</span>${_infoBtn('Total Billed', 'Total amount billed across all customer profiles.', 'Σ(Customer Total Billed)')}</div><strong>${escapeHtml(_fmt(totalBilled))}</strong></div>
+    <div class="rpt-stat-pill"><div class="rpt-calc-head"><span class="rpt-stat-label">Repeat</span>${_infoBtn('Repeat Customers', 'Customers who have made 2 or more purchases.', 'Count of customers with Sales ≥ 2')}</div><strong>${repeatCust}</strong></div>
+    <div class="rpt-stat-pill"><div class="rpt-calc-head"><span class="rpt-stat-label">Avg / Customer</span>${_infoBtn('Average Spend per Customer', 'Average lifetime billed amount per customer.', 'Total Billed ÷ Total Customers')}</div><strong>${escapeHtml(_fmt(avgSpend))}</strong></div>
   `;
 }
 
@@ -737,9 +1013,9 @@ async function _openCustomerSlideOver(cust) {
     </div>
 
     <div class="rpt-cust-stats" style="margin-bottom:14px;">
-      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Sales</span><strong id="rpt-so-sales">${escapeHtml(String(count))}</strong></div>
-      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Total Billed</span><strong id="rpt-so-billed">${escapeHtml(_fmt(billed))}</strong></div>
-      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Avg Bill</span><strong id="rpt-so-avg">${escapeHtml(_fmt(avg))}</strong></div>
+      <div class="rpt-cust-stat"><div class="rpt-calc-head"><span class="rpt-cust-stat-label">Sales</span>${_infoBtn('Customer Sales', 'Total bills recorded for this customer.', 'Count of customer bills')}</div><strong id="rpt-so-sales">${escapeHtml(String(count))}</strong></div>
+      <div class="rpt-cust-stat"><div class="rpt-calc-head"><span class="rpt-cust-stat-label">Total Billed</span>${_infoBtn('Customer Total Billed', 'Total amount billed to this customer.', 'Σ(Customer Bill Totals)')}</div><strong id="rpt-so-billed">${escapeHtml(_fmt(billed))}</strong></div>
+      <div class="rpt-cust-stat"><div class="rpt-calc-head"><span class="rpt-cust-stat-label">Avg Bill</span>${_infoBtn('Average Bill', 'Average bill value for this customer.', 'Total Billed ÷ Sales Count')}</div><strong id="rpt-so-avg">${escapeHtml(_fmt(avg))}</strong></div>
       <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Last Sale</span><strong>${escapeHtml(lastStr)}</strong></div>
     </div>
 
@@ -924,11 +1200,11 @@ function _renderDetailPanel(data, docId) {
 
   const cogsSummaryRows = (hasCostInfo && data.cogs != null)
     ? `<tr style="border-top:1px dashed var(--border);">
-        <td colspan="${hasCostInfo ? 6 : 4}" class="rpt-cell-right rpt-dim" style="font-size:0.8rem;">Total COGS</td>
+        <td colspan="${hasCostInfo ? 6 : 4}" class="rpt-cell-right rpt-dim" style="font-size:0.8rem;">Total COGS ${_infoBtn('Total Purchase Cost (COGS)', 'Total purchase cost of all items sold in this bill.', 'Σ(Item Purchase Price × Qty)')}</td>
         <td class="rpt-cell-right rpt-dim" style="font-size:0.8rem;">${escapeHtml(_fmt(data.cogs))}</td>
       </tr>
       <tr>
-        <td colspan="${hasCostInfo ? 6 : 4}" class="rpt-cell-right" style="font-size:0.85rem;font-weight:600;color:var(--success);">Gross Profit</td>
+        <td colspan="${hasCostInfo ? 6 : 4}" class="rpt-cell-right" style="font-size:0.85rem;font-weight:600;color:var(--success);">Gross Profit ${_infoBtn('Gross Profit', 'Profit earned on this bill after discounts.', 'Bill Total − Total COGS')}</td>
         <td class="rpt-cell-right" style="font-size:0.85rem;font-weight:700;color:var(--success);">${escapeHtml(_fmt(data.gross_profit))} ${data.profit_margin_pct != null ? `(${data.profit_margin_pct}%)` : ''}</td>
       </tr>`
     : '';
@@ -953,7 +1229,7 @@ function _renderDetailPanel(data, docId) {
             <th class="rpt-cell-center">Size</th>
             <th class="rpt-cell-center">Qty</th>
             <th class="rpt-cell-right">Rate</th>
-            ${hasCostInfo ? '<th class="rpt-cell-right">Cost</th><th class="rpt-cell-right">Profit</th>' : ''}
+            ${hasCostInfo ? `<th class="rpt-cell-right">Cost ${_infoBtn('Unit Purchase Cost', 'Purchase price per unit at the time of sale.', 'Item Purchase Price')}</th><th class="rpt-cell-right">Profit ${_infoBtn('Line Profit', 'Profit earned on this line item.', '(Sold Price × Qty) − (Purchase Price × Qty)')}</th>` : ''}
             <th class="rpt-cell-right">Total</th>
           </tr>
         </thead>
@@ -1329,6 +1605,7 @@ export async function render(container, routeParam = null) {
   const canSales   = can(_rbac, 'reports.view');
   const canCust    = can(_rbac, 'customers.view');
   const canBatches = can(_rbac, 'batches.manage');
+  const canSeeCost = can(_rbac, 'cost_price.view');
 
   _allDocs         = [];
   _filtered        = [];
@@ -1342,7 +1619,29 @@ export async function render(container, routeParam = null) {
   _sortOrder       = 'newest';
   _amtMin          = null;
   _amtMax          = null;
+  _costMin         = null;
+  _costMax         = null;
+  _profitMin       = null;
+  _profitMax       = null;
+  _profitStatus    = 'all';
+  _batchFilter     = 'all';
+  _batchesCache    = null;
   _filterPanelOpen = false;
+  _allBatches           = [];
+  _filteredBatches      = [];
+  _batchesLoaded        = false;
+  _batchFilterPanelOpen = false;
+  _batchStatusFilter    = 'all';
+  _batchFromDate        = null;
+  _batchToDate          = null;
+  _batchSortOrder       = 'newest';
+  _batchCostMin         = null;
+  _batchCostMax         = null;
+  _batchSoldMin         = null;
+  _batchSoldMax         = null;
+  _batchProfitMin       = null;
+  _batchProfitMax       = null;
+  _batchProfitStatus    = 'all';
   _activeTab       = 'sales';
   _allCustomers    = [];
   _custListLoaded  = false;
@@ -1350,12 +1649,14 @@ export async function render(container, routeParam = null) {
   _custBills       = [];
   _custLastDoc     = null;
   _custLoading     = false;
-  if (_searchTimer)    { clearTimeout(_searchTimer);    _searchTimer    = null; }
-  if (_custSearchTimer){ clearTimeout(_custSearchTimer); _custSearchTimer = null; }
-  if (_escKeyHandler)  { document.removeEventListener('keydown', _escKeyHandler); _escKeyHandler = null; }
+  if (_searchTimer)     { clearTimeout(_searchTimer);     _searchTimer     = null; }
+  if (_custSearchTimer) { clearTimeout(_custSearchTimer); _custSearchTimer = null; }
+  if (_batchSearchTimer){ clearTimeout(_batchSearchTimer);_batchSearchTimer = null; }
+  if (_escKeyHandler)   { document.removeEventListener('keydown', _escKeyHandler); _escKeyHandler = null; }
 
   container.innerHTML = `
     <div class="reports-screen">
+      <div id="rpt-info-popover" class="rpt-info-popover" role="tooltip"></div>
       <!-- Tab bar -->
       <div class="rpt-tabs" role="tablist" aria-label="Reports sections">
         ${canSales ? `<button class="rpt-tab rpt-tab--active" id="rpt-tab-sales"
@@ -1413,27 +1714,69 @@ export async function render(container, routeParam = null) {
             </div>
           </div>
 
-          <!-- Row 3: Sort + Amount range + Clear (same row) -->
+          <!-- Row 3: Batch + Profit status (when allowed) -->
+          <div class="rpt-filter-row rpt-filter-row--controls">
+            ${canBatches ? `
+            <div class="rpt-filter-group rpt-sort-group">
+              <span class="rpt-filter-label">Batch</span>
+              <select id="rpt-batch-filter" class="rpt-sort-select" aria-label="Filter by batch">
+                <option value="all">All Batches</option>
+              </select>
+            </div>` : ''}
+            ${canSeeCost ? `
+            <div class="rpt-filter-group">
+              <span class="rpt-filter-label">Profit Status</span>
+              <div class="rpt-pay-pills">
+                <button class="rpt-pay-pill rpt-profit-pill rpt-pay-pill--active" data-profit-status="all">All</button>
+                <button class="rpt-pay-pill rpt-profit-pill" data-profit-status="profit">Profitable</button>
+                <button class="rpt-pay-pill rpt-profit-pill" data-profit-status="loss">Loss</button>
+              </div>
+            </div>` : ''}
+          </div>
+
+          <!-- Row 4: Sort + Price/Cost/Profit ranges + Clear -->
           <div class="rpt-filter-row rpt-filter-row--controls">
             <div class="rpt-filter-group rpt-sort-group">
               <span class="rpt-filter-label">Sort by</span>
               <select id="rpt-sort" class="rpt-sort-select" aria-label="Sort order">
                 <option value="newest">Newest first</option>
                 <option value="oldest">Oldest first</option>
-                <option value="amount_desc">Amount &#x2193;</option>
-                <option value="amount_asc">Amount &#x2191;</option>
+                <option value="amount_desc">Sold Price &#x2193;</option>
+                <option value="amount_asc">Sold Price &#x2191;</option>
+                ${canSeeCost ? `
+                <option value="cost_desc">Purchase Cost &#x2193;</option>
+                <option value="cost_asc">Purchase Cost &#x2191;</option>
+                <option value="profit_desc">Profit &#x2193;</option>
+                <option value="profit_asc">Profit &#x2191;</option>` : ''}
                 <option value="items_desc">Items &#x2193;</option>
                 <option value="items_asc">Items &#x2191;</option>
               </select>
             </div>
             <div class="rpt-filter-group rpt-amt-group">
-              <span class="rpt-filter-label">Amount &#x20b9;</span>
+              <span class="rpt-filter-label">${canSeeCost ? 'Sold Price' : 'Amount'} &#x20b9;</span>
               <div class="rpt-amt-range">
-                <input type="number" id="rpt-amt-min" class="rpt-amt-input" placeholder="Min" min="0" aria-label="Minimum amount">
+                <input type="number" id="rpt-amt-min" class="rpt-amt-input" placeholder="Min" min="0" aria-label="Minimum sold price">
                 <span class="rpt-date-sep">&#x2013;</span>
-                <input type="number" id="rpt-amt-max" class="rpt-amt-input" placeholder="Max" min="0" aria-label="Maximum amount">
+                <input type="number" id="rpt-amt-max" class="rpt-amt-input" placeholder="Max" min="0" aria-label="Maximum sold price">
               </div>
             </div>
+            ${canSeeCost ? `
+            <div class="rpt-filter-group rpt-amt-group">
+              <span class="rpt-filter-label">Purchase Cost &#x20b9;</span>
+              <div class="rpt-amt-range">
+                <input type="number" id="rpt-cost-min" class="rpt-amt-input" placeholder="Min" min="0" aria-label="Minimum purchase cost">
+                <span class="rpt-date-sep">&#x2013;</span>
+                <input type="number" id="rpt-cost-max" class="rpt-amt-input" placeholder="Max" min="0" aria-label="Maximum purchase cost">
+              </div>
+            </div>
+            <div class="rpt-filter-group rpt-amt-group">
+              <span class="rpt-filter-label">Profit &#x20b9;</span>
+              <div class="rpt-amt-range">
+                <input type="number" id="rpt-profit-min" class="rpt-amt-input" placeholder="Min" aria-label="Minimum profit">
+                <span class="rpt-date-sep">&#x2013;</span>
+                <input type="number" id="rpt-profit-max" class="rpt-amt-input" placeholder="Max" aria-label="Maximum profit">
+              </div>
+            </div>` : ''}
             <button id="rpt-clear-btn" class="btn btn-sm btn-ghost rpt-clear-btn">&#x2715; Clear</button>
           </div>
 
@@ -1479,7 +1822,11 @@ export async function render(container, routeParam = null) {
           <thead>
             <tr>
               <th>Date &amp; Time</th><th>Sale ID</th><th>Customer</th>
-              <th class="rpt-col-amount">Amount</th>
+              ${canSeeCost
+                ? `<th class="rpt-col-amount">Purchase Cost ${_infoBtn('Purchase Cost', 'Total purchase price of items sold in this bill.', 'Σ(Item Purchase Price × Qty)')}</th>
+                   <th class="rpt-col-amount">Sold Price ${_infoBtn('Sold Price', 'Final bill total charged to the customer after discounts.', 'Subtotal − Discount')}</th>
+                   <th class="rpt-col-amount">Profit ${_infoBtn('Gross Profit', 'Profit earned on this bill.', 'Sold Price − Purchase Cost')}</th>`
+                : `<th class="rpt-col-amount">Amount</th>`}
             </tr>
           </thead>
           <tbody id="rpt-tbody"></tbody>
@@ -1512,15 +1859,121 @@ export async function render(container, routeParam = null) {
 
       <!-- Batches pane -->
       <div id="rpt-batches-pane" style="display:none">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <input type="date" id="rpt-batch-date" value=""
-                 style="height:36px;padding:0 10px;border:1.5px solid var(--border);border-radius:var(--border-radius);font:inherit;font-size:0.85rem;background:var(--bg-surface);color:var(--text-primary);"
-                 aria-label="Filter batches by date">
-          <button type="button" id="rpt-batch-today-btn" class="btn btn-secondary btn-sm">Today</button>
-          <button type="button" id="rpt-batch-all-btn" class="btn btn-ghost btn-sm">All Dates</button>
-          ${can(_rbac, 'inventory.view') ? `<button type="button" id="rpt-manage-batches-btn" class="btn btn-primary btn-sm" style="margin-left:auto;" onclick="window.location.hash='#/inventory/batches'">Manage in Inventory →</button>` : ''}
+        <div class="reports-filter-bar rpt-toolbar" style="margin-bottom:10px;">
+          <input type="search" id="rpt-batch-search" class="rpt-search-input"
+                 placeholder="Search by batch name, ID or item..." aria-label="Search batches">
+          <button id="rpt-batch-filter-toggle" class="btn btn-ghost btn-sm rpt-filter-toggle-btn"
+                  aria-expanded="false" aria-controls="rpt-batch-filter-panel">
+            <svg class="rpt-filter-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+            <span class="rpt-filter-btn-label">Filters</span>
+            <span id="rpt-batch-filter-badge" class="rpt-filter-badge" style="display:none">0</span>
+          </button>
+          ${can(_rbac, 'inventory.view') ? `<button type="button" id="rpt-manage-batches-btn" class="btn btn-primary btn-sm" onclick="window.location.hash='#/inventory/batches'">Manage in Inventory →</button>` : ''}
         </div>
-        <div id="rpt-batch-summary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px;"></div>
+
+        <div id="rpt-batch-active-chips" class="rpt-active-chips" aria-live="polite" style="margin-bottom:8px;"></div>
+
+        <div id="rpt-batch-filter-panel" class="rpt-filter-panel" aria-hidden="true" role="region" aria-label="Batch filters" style="margin-bottom:12px;">
+          <div class="rpt-filter-panel-inner">
+            <div class="rpt-filter-row">
+              <span class="rpt-filter-label">Status</span>
+              <div class="rpt-pay-pills">
+                <button type="button" class="rpt-pay-pill rpt-batch-status-pill rpt-pay-pill--active" data-batch-status="all">All</button>
+                <button type="button" class="rpt-pay-pill rpt-batch-status-pill" data-batch-status="open">Open</button>
+                <button type="button" class="rpt-pay-pill rpt-batch-status-pill" data-batch-status="sold_out">Sold Out</button>
+              </div>
+            </div>
+
+            <div class="rpt-filter-row">
+              <span class="rpt-filter-label">Quick date</span>
+              <div class="rpt-preset-pills">
+                <button type="button" class="rpt-preset-pill rpt-batch-preset-pill" data-batch-preset="today">Today</button>
+                <button type="button" class="rpt-preset-pill rpt-batch-preset-pill" data-batch-preset="yesterday">Yesterday</button>
+                <button type="button" class="rpt-preset-pill rpt-batch-preset-pill" data-batch-preset="week">This week</button>
+                <button type="button" class="rpt-preset-pill rpt-batch-preset-pill" data-batch-preset="month">This month</button>
+                <button type="button" class="rpt-preset-pill rpt-batch-preset-pill" data-batch-preset="last30">Last 30 days</button>
+              </div>
+            </div>
+
+            ${canSeeCost ? `
+            <div class="rpt-filter-row">
+              <span class="rpt-filter-label">Profit Status</span>
+              <div class="rpt-pay-pills">
+                <button type="button" class="rpt-pay-pill rpt-batch-profit-pill rpt-pay-pill--active" data-batch-profit-status="all">All</button>
+                <button type="button" class="rpt-pay-pill rpt-batch-profit-pill" data-batch-profit-status="profit">Profitable</button>
+                <button type="button" class="rpt-pay-pill rpt-batch-profit-pill" data-batch-profit-status="loss">Loss</button>
+              </div>
+            </div>` : ''}
+
+            <div class="rpt-filter-row rpt-filter-row--controls">
+              <div class="rpt-filter-group rpt-sort-group">
+                <span class="rpt-filter-label">Sort by</span>
+                <select id="rpt-batch-sort" class="rpt-sort-select" aria-label="Sort batches">
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  ${canSeeCost ? `
+                  <option value="sold_desc">Sold Price &#x2193;</option>
+                  <option value="sold_asc">Sold Price &#x2191;</option>
+                  <option value="cost_desc">Sold Cost &#x2193;</option>
+                  <option value="cost_asc">Sold Cost &#x2191;</option>
+                  <option value="profit_desc">Earned Profit &#x2193;</option>
+                  <option value="profit_asc">Earned Profit &#x2191;</option>` : ''}
+                </select>
+              </div>
+              ${canSeeCost ? `
+              <div class="rpt-filter-group rpt-amt-group">
+                <span class="rpt-filter-label">Sold Price &#x20b9;</span>
+                <div class="rpt-amt-range">
+                  <input type="number" id="rpt-batch-sold-min" class="rpt-amt-input" placeholder="Min" min="0" aria-label="Minimum batch sold price">
+                  <span class="rpt-date-sep">&#x2013;</span>
+                  <input type="number" id="rpt-batch-sold-max" class="rpt-amt-input" placeholder="Max" min="0" aria-label="Maximum batch sold price">
+                </div>
+              </div>
+              <div class="rpt-filter-group rpt-amt-group">
+                <span class="rpt-filter-label">Sold Cost &#x20b9;</span>
+                <div class="rpt-amt-range">
+                  <input type="number" id="rpt-batch-cost-min" class="rpt-amt-input" placeholder="Min" min="0" aria-label="Minimum batch sold cost">
+                  <span class="rpt-date-sep">&#x2013;</span>
+                  <input type="number" id="rpt-batch-cost-max" class="rpt-amt-input" placeholder="Max" min="0" aria-label="Maximum batch sold cost">
+                </div>
+              </div>
+              <div class="rpt-filter-group rpt-amt-group">
+                <span class="rpt-filter-label">Profit &#x20b9;</span>
+                <div class="rpt-amt-range">
+                  <input type="number" id="rpt-batch-profit-min" class="rpt-amt-input" placeholder="Min" aria-label="Minimum batch profit">
+                  <span class="rpt-date-sep">&#x2013;</span>
+                  <input type="number" id="rpt-batch-profit-max" class="rpt-amt-input" placeholder="Max" aria-label="Maximum batch profit">
+                </div>
+              </div>` : ''}
+              <button type="button" id="rpt-batch-clear-btn" class="btn btn-sm btn-ghost rpt-clear-btn">&#x2715; Clear</button>
+            </div>
+
+            <div class="rpt-custom-date-wrap">
+              <button type="button" id="rpt-batch-custom-date-toggle" class="rpt-custom-date-trigger" aria-expanded="false" aria-controls="rpt-batch-custom-date-body">
+                <svg class="rpt-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                Custom date range
+              </button>
+              <div id="rpt-batch-custom-date-body" class="rpt-custom-date-body">
+                <div class="rpt-filter-row rpt-filter-row--custom-date">
+                  <div class="rpt-filter-group">
+                    <span class="rpt-filter-label">From</span>
+                    <input type="date" id="rpt-batch-from" class="rpt-date-input" aria-label="Batch from date">
+                  </div>
+                  <span class="rpt-date-sep">&#x2192;</span>
+                  <div class="rpt-filter-group">
+                    <span class="rpt-filter-label">To</span>
+                    <input type="date" id="rpt-batch-to" class="rpt-date-input" aria-label="Batch to date">
+                  </div>
+                  <div class="rpt-filter-btns">
+                    <button type="button" id="rpt-batch-apply-date-btn" class="btn btn-primary btn-sm">Apply dates</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rpt-batch-summary" class="rpt-batches-summary-grid"></div>
         <div id="rpt-batch-list"></div>
       </div>
 
@@ -1532,6 +1985,9 @@ export async function render(container, routeParam = null) {
     </div>`;
 
   // ── Event bindings ────────────────────────────────────────────────────────
+
+  _bindInfoPopover(container);
+  if (canBatches) _populateSalesBatchDropdown(container);
 
   // Filter toggle — CSS-animated via class
   container.querySelector('#rpt-filter-toggle').addEventListener('click', () => {
@@ -1568,10 +2024,34 @@ export async function render(container, routeParam = null) {
     const pill = e.target.closest('.rpt-pay-pill');
     if (!pill) return;
     _payFilter = pill.dataset.pay;
-    container.querySelectorAll('.rpt-pay-pill').forEach(b =>
+    container.querySelectorAll('.rpt-pay-pill[data-pay]').forEach(b =>
       b.classList.toggle('rpt-pay-pill--active', b.dataset.pay === _payFilter));
     _applyAllFilters();
     _renderRows();
+    _updateFilterBadge();
+  });
+
+  // Profit status pills (Sales)
+  container.querySelector('#rpt-filter-panel').addEventListener('click', e => {
+    const pill = e.target.closest('.rpt-profit-pill');
+    if (!pill) return;
+    _profitStatus = pill.dataset.profitStatus;
+    container.querySelectorAll('.rpt-profit-pill').forEach(b =>
+      b.classList.toggle('rpt-pay-pill--active', b.dataset.profitStatus === _profitStatus));
+    _applyAllFilters();
+    _renderRows();
+    _updateFilterBadge();
+  });
+
+  // Batch dropdown (Sales)
+  container.querySelector('#rpt-batch-filter')?.addEventListener('change', e => {
+    _batchFilter = e.target.value || 'all';
+    if (_hasAdvancedFilters() && _allDocs.length <= 25) {
+      _loadSales(true);
+    } else {
+      _applyAllFilters();
+      _renderRows();
+    }
     _updateFilterBadge();
   });
 
@@ -1603,18 +2083,36 @@ export async function render(container, routeParam = null) {
     if (rptToTime)   rptToTime.value   = '';
     _fromDate = null; _toDate   = null;
     _fromTime = null; _toTime   = null;
-    _payFilter  = 'all';
-    _sortOrder  = 'newest';
-    _amtMin     = null;
-    _amtMax     = null;
-    const amtMin = container.querySelector('#rpt-amt-min');
-    const amtMax = container.querySelector('#rpt-amt-max');
-    const sort   = container.querySelector('#rpt-sort');
-    if (amtMin) amtMin.value = '';
-    if (amtMax) amtMax.value = '';
-    if (sort)   sort.value   = 'newest';
-    container.querySelectorAll('.rpt-pay-pill').forEach(b =>
+    _payFilter    = 'all';
+    _batchFilter  = 'all';
+    _profitStatus = 'all';
+    _sortOrder    = 'newest';
+    _amtMin       = null;
+    _amtMax       = null;
+    _costMin      = null;
+    _costMax      = null;
+    _profitMin    = null;
+    _profitMax    = null;
+    const amtMin    = container.querySelector('#rpt-amt-min');
+    const amtMax    = container.querySelector('#rpt-amt-max');
+    const costMin   = container.querySelector('#rpt-cost-min');
+    const costMax   = container.querySelector('#rpt-cost-max');
+    const profitMin = container.querySelector('#rpt-profit-min');
+    const profitMax = container.querySelector('#rpt-profit-max');
+    const batchSel  = container.querySelector('#rpt-batch-filter');
+    const sort      = container.querySelector('#rpt-sort');
+    if (amtMin)    amtMin.value    = '';
+    if (amtMax)    amtMax.value    = '';
+    if (costMin)   costMin.value   = '';
+    if (costMax)   costMax.value   = '';
+    if (profitMin) profitMin.value = '';
+    if (profitMax) profitMax.value = '';
+    if (batchSel)  batchSel.value  = 'all';
+    if (sort)      sort.value      = 'newest';
+    container.querySelectorAll('.rpt-pay-pill[data-pay]').forEach(b =>
       b.classList.toggle('rpt-pay-pill--active', b.dataset.pay === 'all'));
+    container.querySelectorAll('.rpt-profit-pill').forEach(b =>
+      b.classList.toggle('rpt-pay-pill--active', b.dataset.profitStatus === 'all'));
     container.querySelectorAll('.rpt-preset-pill').forEach(b =>
       b.classList.remove('rpt-preset-pill--active'));
     _loadSales(true);
@@ -1629,24 +2127,24 @@ export async function render(container, routeParam = null) {
     _updateFilterBadge();
   });
 
-  // Amount range inputs (debounced)
+  // Amount, Cost & Profit range inputs (debounced)
   let _amtTimer = null;
-  container.querySelector('#rpt-amt-min')?.addEventListener('input', e => {
-    if (_amtTimer) clearTimeout(_amtTimer);
-    _amtTimer = setTimeout(() => {
-      const v = parseFloat(e.target.value);
-      _amtMin = isNaN(v) ? null : v;
-      _applyAllFilters(); _renderRows(); _updateFilterBadge();
-    }, 400);
-  });
-  container.querySelector('#rpt-amt-max')?.addEventListener('input', e => {
-    if (_amtTimer) clearTimeout(_amtTimer);
-    _amtTimer = setTimeout(() => {
-      const v = parseFloat(e.target.value);
-      _amtMax = isNaN(v) ? null : v;
-      _applyAllFilters(); _renderRows(); _updateFilterBadge();
-    }, 400);
-  });
+  const _bindRange = (id, setter) => {
+    container.querySelector(id)?.addEventListener('input', e => {
+      if (_amtTimer) clearTimeout(_amtTimer);
+      _amtTimer = setTimeout(() => {
+        const v = parseFloat(e.target.value);
+        setter(isNaN(v) ? null : v);
+        _applyAllFilters(); _renderRows(); _updateFilterBadge();
+      }, 400);
+    });
+  };
+  _bindRange('#rpt-amt-min', v => { _amtMin = v; });
+  _bindRange('#rpt-amt-max', v => { _amtMax = v; });
+  _bindRange('#rpt-cost-min', v => { _costMin = v; });
+  _bindRange('#rpt-cost-max', v => { _costMax = v; });
+  _bindRange('#rpt-profit-min', v => { _profitMin = v; });
+  _bindRange('#rpt-profit-max', v => { _profitMax = v; });
 
   // Search input (debounced)
   container.querySelector('#rpt-search').addEventListener('input', () => {
@@ -1691,18 +2189,156 @@ export async function render(container, routeParam = null) {
     });
   });
 
-  // Batch date filter listeners
-  const batchDateEl = container.querySelector('#rpt-batch-date');
-  const batchTodayBtn = container.querySelector('#rpt-batch-today-btn');
-  const batchAllBtn = container.querySelector('#rpt-batch-all-btn');
-  if (batchDateEl) batchDateEl.addEventListener('change', () => _loadBatches(container));
-  if (batchTodayBtn) batchTodayBtn.addEventListener('click', () => {
-    if (batchDateEl) batchDateEl.value = new Date().toISOString().slice(0, 10);
-    _loadBatches(container);
+  // Batch filter listeners
+  container.querySelector('#rpt-batch-filter-toggle')?.addEventListener('click', () => {
+    _batchFilterPanelOpen = !_batchFilterPanelOpen;
+    const panel = container.querySelector('#rpt-batch-filter-panel');
+    const btn   = container.querySelector('#rpt-batch-filter-toggle');
+    if (panel) {
+      panel.classList.toggle('rpt-filter-panel--open', _batchFilterPanelOpen);
+      panel.setAttribute('aria-hidden', String(!_batchFilterPanelOpen));
+    }
+    if (btn) {
+      btn.setAttribute('aria-expanded', String(_batchFilterPanelOpen));
+      btn.classList.toggle('rpt-filter-toggle-btn--open', _batchFilterPanelOpen);
+    }
+    _renderBatchActiveChips(container);
   });
-  if (batchAllBtn) batchAllBtn.addEventListener('click', () => {
-    if (batchDateEl) batchDateEl.value = '';
-    _loadBatches(container);
+
+  container.querySelector('#rpt-batch-custom-date-toggle')?.addEventListener('click', () => {
+    const body = container.querySelector('#rpt-batch-custom-date-body');
+    const btn  = container.querySelector('#rpt-batch-custom-date-toggle');
+    const open = body?.classList.toggle('rpt-custom-date-body--open');
+    if (btn) btn.setAttribute('aria-expanded', String(!!open));
+  });
+
+  container.querySelector('#rpt-batch-filter-panel')?.addEventListener('click', e => {
+    const statusPill = e.target.closest('.rpt-batch-status-pill');
+    if (statusPill) {
+      _batchStatusFilter = statusPill.dataset.batchStatus;
+      container.querySelectorAll('.rpt-batch-status-pill').forEach(b =>
+        b.classList.toggle('rpt-pay-pill--active', b.dataset.batchStatus === _batchStatusFilter));
+      _applyBatchFilters(container);
+      _renderBatches(container);
+      _updateBatchFilterBadge(container);
+      return;
+    }
+    const profitPill = e.target.closest('.rpt-batch-profit-pill');
+    if (profitPill) {
+      _batchProfitStatus = profitPill.dataset.batchProfitStatus;
+      container.querySelectorAll('.rpt-batch-profit-pill').forEach(b =>
+        b.classList.toggle('rpt-pay-pill--active', b.dataset.batchProfitStatus === _batchProfitStatus));
+      _applyBatchFilters(container);
+      _renderBatches(container);
+      _updateBatchFilterBadge(container);
+      return;
+    }
+    const presetPill = e.target.closest('.rpt-batch-preset-pill');
+    if (presetPill) {
+      const preset = presetPill.dataset.batchPreset;
+      const now = new Date();
+      const toISO = d => d.toISOString().slice(0, 10);
+      if (preset === 'today') {
+        _batchFromDate = _batchToDate = toISO(now);
+      } else if (preset === 'yesterday') {
+        const y = new Date(now); y.setDate(now.getDate() - 1);
+        _batchFromDate = _batchToDate = toISO(y);
+      } else if (preset === 'week') {
+        const start = new Date(now); start.setDate(now.getDate() - now.getDay());
+        _batchFromDate = toISO(start); _batchToDate = toISO(now);
+      } else if (preset === 'month') {
+        _batchFromDate = toISO(new Date(now.getFullYear(), now.getMonth(), 1));
+        _batchToDate = toISO(now);
+      } else if (preset === 'last30') {
+        const start = new Date(now); start.setDate(now.getDate() - 30);
+        _batchFromDate = toISO(start); _batchToDate = toISO(now);
+      }
+      const bFrom = container.querySelector('#rpt-batch-from');
+      const bTo   = container.querySelector('#rpt-batch-to');
+      if (bFrom) bFrom.value = _batchFromDate || '';
+      if (bTo)   bTo.value   = _batchToDate   || '';
+      const customBody   = container.querySelector('#rpt-batch-custom-date-body');
+      const customToggle = container.querySelector('#rpt-batch-custom-date-toggle');
+      if (customBody?.classList.contains('rpt-custom-date-body--open')) {
+        customBody.classList.remove('rpt-custom-date-body--open');
+        if (customToggle) customToggle.setAttribute('aria-expanded', 'false');
+      }
+      container.querySelectorAll('.rpt-batch-preset-pill').forEach(b =>
+        b.classList.toggle('rpt-preset-pill--active', b.dataset.batchPreset === preset));
+      _applyBatchFilters(container);
+      _renderBatches(container);
+      _updateBatchFilterBadge(container);
+    }
+  });
+
+  container.querySelector('#rpt-batch-apply-date-btn')?.addEventListener('click', () => {
+    _batchFromDate = container.querySelector('#rpt-batch-from')?.value || null;
+    _batchToDate   = container.querySelector('#rpt-batch-to')?.value   || null;
+    container.querySelectorAll('.rpt-batch-preset-pill').forEach(b => b.classList.remove('rpt-preset-pill--active'));
+    _applyBatchFilters(container);
+    _renderBatches(container);
+    _updateBatchFilterBadge(container);
+  });
+
+  container.querySelector('#rpt-batch-sort')?.addEventListener('change', e => {
+    _batchSortOrder = e.target.value;
+    _applyBatchFilters(container);
+    _renderBatches(container);
+    _updateBatchFilterBadge(container);
+  });
+
+  const _bindBatchRange = (id, setter) => {
+    container.querySelector(id)?.addEventListener('input', e => {
+      if (_batchSearchTimer) clearTimeout(_batchSearchTimer);
+      _batchSearchTimer = setTimeout(() => {
+        const v = parseFloat(e.target.value);
+        setter(isNaN(v) ? null : v);
+        _applyBatchFilters(container);
+        _renderBatches(container);
+        _updateBatchFilterBadge(container);
+      }, 350);
+    });
+  };
+  _bindBatchRange('#rpt-batch-sold-min',   v => { _batchSoldMin = v; });
+  _bindBatchRange('#rpt-batch-sold-max',   v => { _batchSoldMax = v; });
+  _bindBatchRange('#rpt-batch-cost-min',   v => { _batchCostMin = v; });
+  _bindBatchRange('#rpt-batch-cost-max',   v => { _batchCostMax = v; });
+  _bindBatchRange('#rpt-batch-profit-min', v => { _batchProfitMin = v; });
+  _bindBatchRange('#rpt-batch-profit-max', v => { _batchProfitMax = v; });
+
+  container.querySelector('#rpt-batch-search')?.addEventListener('input', () => {
+    if (_batchSearchTimer) clearTimeout(_batchSearchTimer);
+    _batchSearchTimer = setTimeout(() => {
+      _applyBatchFilters(container);
+      _renderBatches(container);
+    }, 300);
+  });
+
+  container.querySelector('#rpt-batch-clear-btn')?.addEventListener('click', () => {
+    _batchStatusFilter = 'all';
+    _batchFromDate = null; _batchToDate = null;
+    _batchSortOrder = 'newest';
+    _batchCostMin = null; _batchCostMax = null;
+    _batchSoldMin = null; _batchSoldMax = null;
+    _batchProfitMin = null; _batchProfitMax = null;
+    _batchProfitStatus = 'all';
+    ['#rpt-batch-from', '#rpt-batch-to', '#rpt-batch-sold-min', '#rpt-batch-sold-max',
+     '#rpt-batch-cost-min', '#rpt-batch-cost-max', '#rpt-batch-profit-min', '#rpt-batch-profit-max'
+    ].forEach(sel => {
+      const el = container.querySelector(sel);
+      if (el) el.value = '';
+    });
+    const sortEl = container.querySelector('#rpt-batch-sort');
+    if (sortEl) sortEl.value = 'newest';
+    container.querySelectorAll('.rpt-batch-status-pill').forEach(b =>
+      b.classList.toggle('rpt-pay-pill--active', b.dataset.batchStatus === 'all'));
+    container.querySelectorAll('.rpt-batch-profit-pill').forEach(b =>
+      b.classList.toggle('rpt-pay-pill--active', b.dataset.batchProfitStatus === 'all'));
+    container.querySelectorAll('.rpt-batch-preset-pill').forEach(b =>
+      b.classList.remove('rpt-preset-pill--active'));
+    _applyBatchFilters(container);
+    _renderBatches(container);
+    _updateBatchFilterBadge(container);
   });
 
   // Customer phone/name input — filter loaded customers client-side
@@ -1757,164 +2393,324 @@ export async function render(container, routeParam = null) {
 
 // ── Purchase Batches Tab ──────────────────────────────────────────────────────
 
+function _renderBatchActiveChips(container) {
+  const chipsEl = container.querySelector('#rpt-batch-active-chips');
+  if (!chipsEl) return;
+  if (_batchFilterPanelOpen) { chipsEl.innerHTML = ''; return; }
+
+  const chips = [];
+  if (_batchStatusFilter !== 'all') {
+    chips.push({ label: _batchStatusFilter === 'sold_out' ? 'Sold Out' : 'Open', cls: 'rpt-chip--status' });
+  }
+  if (_batchFromDate || _batchToDate) {
+    const activePreset = container.querySelector('.rpt-batch-preset-pill.rpt-preset-pill--active');
+    const presetMap = { today: 'Today', yesterday: 'Yesterday', week: 'This week', month: 'This month', last30: 'Last 30 days' };
+    const label = activePreset
+      ? (presetMap[activePreset.dataset.batchPreset] || 'Date')
+      : (_batchFromDate === _batchToDate ? _batchFromDate : `${_batchFromDate || '…'} – ${_batchToDate || '…'}`);
+    chips.push({ label, cls: 'rpt-chip--date' });
+  }
+  if (can(_rbac, 'cost_price.view')) {
+    if (_batchSoldMin != null || _batchSoldMax != null) {
+      const min = _batchSoldMin != null ? '₹' + _batchSoldMin : '';
+      const max = _batchSoldMax != null ? '₹' + _batchSoldMax : '';
+      chips.push({ label: 'Sold: ' + ((min && max) ? `${min}–${max}` : min ? `≥${min}` : `≤${max}`), cls: 'rpt-chip--amt' });
+    }
+    if (_batchCostMin != null || _batchCostMax != null) {
+      const min = _batchCostMin != null ? '₹' + _batchCostMin : '';
+      const max = _batchCostMax != null ? '₹' + _batchCostMax : '';
+      chips.push({ label: 'Cost: ' + ((min && max) ? `${min}–${max}` : min ? `≥${min}` : `≤${max}`), cls: 'rpt-chip--amt' });
+    }
+    if (_batchProfitMin != null || _batchProfitMax != null) {
+      const min = _batchProfitMin != null ? '₹' + _batchProfitMin : '';
+      const max = _batchProfitMax != null ? '₹' + _batchProfitMax : '';
+      chips.push({ label: 'Profit: ' + ((min && max) ? `${min}–${max}` : min ? `≥${min}` : `≤${max}`), cls: 'rpt-chip--profit' });
+    }
+    if (_batchProfitStatus !== 'all') {
+      chips.push({ label: _batchProfitStatus === 'profit' ? 'Profitable' : 'Loss', cls: 'rpt-chip--profit' });
+    }
+  }
+  if (_batchSortOrder !== 'newest') {
+    const sortMap = {
+      oldest: 'Oldest first',
+      sold_desc: 'Sold ↓', sold_asc: 'Sold ↑',
+      cost_desc: 'Cost ↓', cost_asc: 'Cost ↑',
+      profit_desc: 'Profit ↓', profit_asc: 'Profit ↑'
+    };
+    chips.push({ label: sortMap[_batchSortOrder] || _batchSortOrder, cls: 'rpt-chip--sort' });
+  }
+
+  if (!chips.length) { chipsEl.innerHTML = ''; return; }
+  chipsEl.innerHTML = chips.map(c =>
+    `<button type="button" class="rpt-active-chip ${escapeHtml(c.cls)}" title="Tap to open filters">${escapeHtml(c.label)}</button>`
+  ).join('');
+  chipsEl.querySelectorAll('.rpt-active-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!_batchFilterPanelOpen) container.querySelector('#rpt-batch-filter-toggle')?.click();
+    });
+  });
+}
+
+function _updateBatchFilterBadge(container) {
+  let count = 0;
+  if (_batchStatusFilter !== 'all') count++;
+  if (_batchFromDate || _batchToDate) count++;
+  if (can(_rbac, 'cost_price.view')) {
+    if (_batchSoldMin != null || _batchSoldMax != null)     count++;
+    if (_batchCostMin != null || _batchCostMax != null)     count++;
+    if (_batchProfitMin != null || _batchProfitMax != null) count++;
+    if (_batchProfitStatus !== 'all')                       count++;
+  }
+  if (_batchSortOrder !== 'newest') count++;
+  const badge = container.querySelector('#rpt-batch-filter-badge');
+  if (badge) {
+    badge.textContent = count;
+    badge.style.display = count > 0 ? 'inline-flex' : 'none';
+  }
+  _renderBatchActiveChips(container);
+}
+
+function _applyBatchFilters(container) {
+  const q = (container.querySelector('#rpt-batch-search')?.value ?? '').trim().toLowerCase();
+  const canSeeCost = can(_rbac, 'cost_price.view');
+
+  let list = _allBatches.filter(b => {
+    if (_batchStatusFilter !== 'all') {
+      const st = b.status === 'sold_out' ? 'sold_out' : 'open';
+      if (st !== _batchStatusFilter) return false;
+    }
+    if (_batchFromDate && (b.date || '') < _batchFromDate) return false;
+    if (_batchToDate && (b.date || '') > _batchToDate) return false;
+
+    if (canSeeCost) {
+      const m = _getBatchMetrics(b);
+      if (_batchSoldMin != null && !isNaN(_batchSoldMin) && m.soldPrice < _batchSoldMin) return false;
+      if (_batchSoldMax != null && !isNaN(_batchSoldMax) && m.soldPrice > _batchSoldMax) return false;
+      if (_batchCostMin != null && !isNaN(_batchCostMin) && m.soldCost < _batchCostMin) return false;
+      if (_batchCostMax != null && !isNaN(_batchCostMax) && m.soldCost > _batchCostMax) return false;
+      if (_batchProfitMin != null && !isNaN(_batchProfitMin) && m.earnedProfit < _batchProfitMin) return false;
+      if (_batchProfitMax != null && !isNaN(_batchProfitMax) && m.earnedProfit > _batchProfitMax) return false;
+      if (_batchProfitStatus === 'profit' && m.earnedProfit < 0) return false;
+      if (_batchProfitStatus === 'loss' && m.earnedProfit >= 0) return false;
+    }
+
+    if (q) {
+      const label = String(b.label || '').toLowerCase();
+      const bid   = String(b.batch_id || b.id || '').toLowerCase();
+      const itemMatch = (b.items || []).some(it => String(it.name || '').toLowerCase().includes(q));
+      if (!label.includes(q) && !bid.includes(q) && !itemMatch) return false;
+    }
+    return true;
+  });
+
+  if (_batchSortOrder !== 'newest') {
+    list = [...list];
+    if (_batchSortOrder === 'oldest') {
+      list.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    } else if (_batchSortOrder === 'sold_desc' && canSeeCost) {
+      list.sort((a, b) => _getBatchMetrics(b).soldPrice - _getBatchMetrics(a).soldPrice);
+    } else if (_batchSortOrder === 'sold_asc' && canSeeCost) {
+      list.sort((a, b) => _getBatchMetrics(a).soldPrice - _getBatchMetrics(b).soldPrice);
+    } else if (_batchSortOrder === 'cost_desc' && canSeeCost) {
+      list.sort((a, b) => _getBatchMetrics(b).soldCost - _getBatchMetrics(a).soldCost);
+    } else if (_batchSortOrder === 'cost_asc' && canSeeCost) {
+      list.sort((a, b) => _getBatchMetrics(a).soldCost - _getBatchMetrics(b).soldCost);
+    } else if (_batchSortOrder === 'profit_desc' && canSeeCost) {
+      list.sort((a, b) => _getBatchMetrics(b).earnedProfit - _getBatchMetrics(a).earnedProfit);
+    } else if (_batchSortOrder === 'profit_asc' && canSeeCost) {
+      list.sort((a, b) => _getBatchMetrics(a).earnedProfit - _getBatchMetrics(b).earnedProfit);
+    }
+  }
+
+  _filteredBatches = list;
+}
+
+function _renderBatches(container) {
+  const listEl    = container.querySelector('#rpt-batch-list');
+  const summaryEl = container.querySelector('#rpt-batch-summary');
+  if (!listEl || !summaryEl) return;
+
+  const batches = _filteredBatches;
+  const canSeeCost = can(_rbac, 'cost_price.view');
+
+  let totalCost = 0;
+  let totalSoldCost = 0;
+  let totalSoldPrice = 0;
+  let totalRealizedProfit = 0;
+  let totalProjectedProfit = 0;
+  let remainingStockVal = 0;
+  let totalQtyAll = 0;
+  let soldQtyAll  = 0;
+
+  for (const b of batches) {
+    totalQtyAll += Number(b.total_qty || 0);
+    soldQtyAll  += Number(b.sold_qty || 0);
+    if (canSeeCost) {
+      const m = _getBatchMetrics(b);
+      totalCost += m.totalCost;
+      totalSoldCost += m.soldCost;
+      totalSoldPrice += m.soldPrice;
+      totalRealizedProfit += m.earnedProfit;
+      totalProjectedProfit += m.projectedProfit;
+      remainingStockVal += m.remainingCost;
+    }
+  }
+
+  const earnedMarginPct = totalSoldPrice > 0 ? +((totalRealizedProfit / totalSoldPrice) * 100).toFixed(1) : 0;
+
+  summaryEl.innerHTML = canSeeCost ? `
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Total Batch Cost</div>${_infoBtn('Total Batch Cost', 'Total purchase cost of all units bought in the filtered batches.', 'Σ(Qty Bought × Unit Cost)')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(totalCost))}</div>
+      <div class="stat-card-sub">${batches.length} batch${batches.length !== 1 ? 'es' : ''}</div>
+    </div>
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Sold Items Cost</div>${_infoBtn('Purchase Cost of Sold Items', 'Purchase cost of only the units sold so far from these batches.', 'Σ(Qty Sold × Unit Cost)')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(totalSoldCost))}</div>
+      <div class="stat-card-sub">${soldQtyAll} unit${soldQtyAll !== 1 ? 's' : ''} sold</div>
+    </div>
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Sold Price</div>${_infoBtn('Sold Price (Realized Revenue)', 'Total revenue received from items sold out of these batches.', 'Σ(Effective Unit Sell Price × Qty Sold)')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;color:var(--primary);">${escapeHtml(_fmt(totalSoldPrice))}</div>
+      <div class="stat-card-sub">From sold units</div>
+    </div>
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Earned Profit</div>${_infoBtn('Earned Profit', 'Realized profit from units already sold in these batches.', 'Sold Price − Sold Items Cost')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;color:${totalRealizedProfit >= 0 ? 'var(--success)' : 'var(--danger)'};">${escapeHtml(_fmt(totalRealizedProfit))}</div>
+      <div class="stat-card-sub">${earnedMarginPct}% margin</div>
+    </div>
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Projected Profit</div>${_infoBtn('Projected Profit', 'Expected profit if 100% of units in these batches sell at purchase-time price.', 'Projected Revenue − Total Batch Cost')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;color:var(--theme-color);">${escapeHtml(_fmt(totalProjectedProfit))}</div>
+      <div class="stat-card-sub">If 100% sold</div>
+    </div>
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Remaining Cost</div>${_infoBtn('Remaining Stock Cost', 'Purchase cost value of unsold units still in stock.', 'Σ(Qty Left × Unit Cost)')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(remainingStockVal))}</div>
+      <div class="stat-card-sub">Unsold stock</div>
+    </div>
+  ` : `
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Purchase Batches</div>${_infoBtn('Purchase Batches', 'Total batches matching your current filters.', 'Count of filtered batches')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;">${batches.length}</div>
+      <div class="stat-card-sub">${totalQtyAll} units bought</div>
+    </div>
+    <div class="stat-card" style="padding:12px;">
+      <div class="rpt-calc-head"><div class="stat-card-label">Units Sold</div>${_infoBtn('Units Sold', 'Total units sold out of total units bought in filtered batches.', 'Σ(Qty Sold) / Σ(Qty Bought)')}</div>
+      <div class="stat-card-value" style="font-size:1.15rem;">${soldQtyAll} / ${totalQtyAll}</div>
+      <div class="stat-card-sub">${Math.max(0, totalQtyAll - soldQtyAll)} remaining</div>
+    </div>
+  `;
+
+  if (batches.length === 0) {
+    listEl.innerHTML = `<p class="rpt-cust-empty">No purchase batches match the selected filters. Use <strong>+ New Batch</strong> in Inventory to record stock purchases.</p>`;
+    return;
+  }
+
+  listEl.innerHTML = batches.map(b => {
+    const m = _getBatchMetrics(b);
+    const isSoldOut = b.status === 'sold_out';
+    const statusBadge = isSoldOut
+      ? `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--success-bg,rgba(34,197,94,0.12));color:var(--success);">Sold Out</span>`
+      : `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--theme-tint,rgba(249,115,22,0.12));color:var(--theme-color);">Open</span>`;
+
+    const rowsHtml = (b.items || []).map(it => {
+      const soldQty = Number(it.qty_sold || 0);
+      const unitCost = Number(it.unit_cost || 0);
+      const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - soldQty));
+      const itemSoldCost = +(soldQty * unitCost).toFixed(2);
+      const itemSoldPrice = +(Number(it.realized_revenue || 0)).toFixed(2);
+      const itemProfit = it.realized_profit != null ? Number(it.realized_profit) : +(itemSoldPrice - itemSoldCost).toFixed(2);
+      return `
+        <tr>
+          <td>${escapeHtml(it.name || '—')}</td>
+          <td class="rpt-cell-right">${Number(it.qty_bought || 0)}</td>
+          <td class="rpt-cell-right">${soldQty}</td>
+          <td class="rpt-cell-right">${rem}</td>
+          ${canSeeCost ? `
+            <td class="rpt-cell-right">${escapeHtml(_fmt(unitCost))}</td>
+            <td class="rpt-cell-right rpt-dim">${escapeHtml(_fmt(itemSoldCost))}</td>
+            <td class="rpt-cell-right">${escapeHtml(_fmt(itemSoldPrice))}</td>
+            <td class="rpt-cell-right" style="color:${itemProfit >= 0 ? 'var(--success)' : 'var(--danger)'};font-weight:600;">${escapeHtml(_fmt(itemProfit))}</td>` : ''}
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <details class="card" style="margin-bottom:10px;padding:12px 14px;" open>
+        <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:0.95rem;">${escapeHtml(b.label || b.batch_id || b.id)}</strong>
+            <span style="font-size:0.78rem;color:var(--text-muted);margin-left:6px;">${escapeHtml(b.date || '')}</span>
+            <span style="margin-left:6px;">${statusBadge}</span>
+          </div>
+          <div style="display:flex;gap:14px;font-size:0.84rem;flex-wrap:wrap;align-items:center;">
+            ${canSeeCost ? `
+              <span>Sold Cost: <strong>${escapeHtml(_fmt(m.soldCost))}</strong></span>
+              <span>Sold Price: <strong style="color:var(--primary);">${escapeHtml(_fmt(m.soldPrice))}</strong></span>
+              <span>Profit: <strong style="color:${m.earnedProfit >= 0 ? 'var(--success)' : 'var(--danger)'};">${escapeHtml(_fmt(m.earnedProfit))}</strong></span>
+              <span>Total Cost: <strong>${escapeHtml(_fmt(m.totalCost))}</strong></span>
+              <span>Proj: <strong>${escapeHtml(_fmt(m.projectedProfit))}</strong></span>` : ''}
+            <span style="color:var(--text-muted);">Sold ${Number(b.sold_qty || 0)}/${Number(b.total_qty || 0)}</span>
+            ${can(_rbac, 'inventory.view') ? `<button type="button" class="btn btn-secondary btn-sm rpt-open-inv-batch-btn" style="padding:3px 10px;font-size:0.75rem;">Edit in Inventory →</button>` : ''}
+          </div>
+        </summary>
+        <div style="overflow-x:auto;margin-top:10px;">
+          ${(b.items || []).length === 0
+            ? `<p style="font-size:0.82rem;color:var(--text-muted);margin:4px 0 0;">No items in this batch yet — manage batches in Inventory.</p>`
+            : `<table class="inv-table" style="font-size:0.82rem;width:100%;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;">Item</th>
+                    <th class="rpt-cell-right" style="text-align:right;">Bought</th>
+                    <th class="rpt-cell-right" style="text-align:right;">Sold</th>
+                    <th class="rpt-cell-right" style="text-align:right;">Left</th>
+                    ${canSeeCost ? `
+                      <th class="rpt-cell-right" style="text-align:right;">Unit Cost ${_infoBtn('Unit Cost', 'Purchase price per unit for this batch item.', 'Batch Item Unit Cost')}</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Sold Cost ${_infoBtn('Sold Cost', 'Purchase cost of units sold from this item.', 'Qty Sold × Unit Cost')}</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Sold Price ${_infoBtn('Sold Price', 'Revenue realized from units sold of this item.', 'Σ(Effective Sell Price × Qty Sold)')}</th>
+                      <th class="rpt-cell-right" style="text-align:right;">Profit ${_infoBtn('Earned Profit', 'Profit earned on units sold from this item.', 'Sold Price − Sold Cost')}</th>` : ''}
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>`}
+        </div>
+      </details>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.rpt-open-inv-batch-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      window.location.hash = '#/inventory/batches';
+    });
+  });
+}
+
 async function _loadBatches(container) {
   const listEl = container.querySelector('#rpt-batch-list');
   const summaryEl = container.querySelector('#rpt-batch-summary');
-  const dateVal = container.querySelector('#rpt-batch-date')?.value || '';
   if (!listEl || !summaryEl) return;
+
+  if (_batchesLoaded) {
+    _applyBatchFilters(container);
+    _renderBatches(container);
+    _updateBatchFilterBadge(container);
+    return;
+  }
 
   listEl.innerHTML = '<div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading batches...</div>';
 
   try {
     const batchesColl = collection(db, 'shops', SHOP_ID, 'batches');
-    const q = dateVal
-      ? query(batchesColl, where('date', '==', dateVal))
-      : query(batchesColl, orderBy('date', 'desc'), limit(50));
-
+    const q = query(batchesColl, orderBy('date', 'desc'), limit(200));
     const snap = await getDocs(q);
-    const batches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-    const canSeeCost = can(_rbac, 'cost_price.view');
-    let totalCost = 0;
-    let totalRealizedProfit = 0;
-    let totalProjectedProfit = 0;
-    let remainingStockVal = 0;
-    let totalQtyAll = 0;
-    let soldQtyAll  = 0;
-
-    for (const b of batches) {
-      totalQtyAll += Number(b.total_qty || 0);
-      soldQtyAll  += Number(b.sold_qty || 0);
-      if (canSeeCost) {
-        totalCost += Number(b.total_cost || 0);
-        totalRealizedProfit += Number(b.realized_profit || 0);
-        totalProjectedProfit += Number(b.projected_profit || 0);
-        for (const it of (b.items || [])) {
-          const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
-          remainingStockVal += rem * Number(it.unit_cost || 0);
-        }
-      }
-    }
-
-    summaryEl.innerHTML = canSeeCost ? `
-      <div class="stat-card" style="padding:12px;">
-        <div class="stat-card-label">Total Batch Cost</div>
-        <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(totalCost))}</div>
-        <div class="stat-card-sub">${batches.length} batch${batches.length !== 1 ? 'es' : ''}</div>
-      </div>
-      <div class="stat-card" style="padding:12px;">
-        <div class="stat-card-label">Earned Profit</div>
-        <div class="stat-card-value" style="font-size:1.15rem;color:${totalRealizedProfit >= 0 ? 'var(--success)' : 'var(--danger)'};">${escapeHtml(_fmt(totalRealizedProfit))}</div>
-        <div class="stat-card-sub">From sold units</div>
-      </div>
-      <div class="stat-card" style="padding:12px;">
-        <div class="stat-card-label">Projected Profit</div>
-        <div class="stat-card-value" style="font-size:1.15rem;color:var(--theme-color);">${escapeHtml(_fmt(totalProjectedProfit))}</div>
-        <div class="stat-card-sub">If 100% sold</div>
-      </div>
-      <div class="stat-card" style="padding:12px;">
-        <div class="stat-card-label">Remaining Cost</div>
-        <div class="stat-card-value" style="font-size:1.15rem;">${escapeHtml(_fmt(remainingStockVal))}</div>
-        <div class="stat-card-sub">Unsold stock</div>
-      </div>
-    ` : `
-      <div class="stat-card" style="padding:12px;">
-        <div class="stat-card-label">Purchase Batches</div>
-        <div class="stat-card-value" style="font-size:1.15rem;">${batches.length}</div>
-        <div class="stat-card-sub">${totalQtyAll} units bought</div>
-      </div>
-      <div class="stat-card" style="padding:12px;">
-        <div class="stat-card-label">Units Sold</div>
-        <div class="stat-card-value" style="font-size:1.15rem;">${soldQtyAll} / ${totalQtyAll}</div>
-        <div class="stat-card-sub">${Math.max(0, totalQtyAll - soldQtyAll)} remaining</div>
-      </div>
-    `;
-
-    if (batches.length === 0) {
-      listEl.innerHTML = `<p class="rpt-cust-empty">No purchase batches found${dateVal ? ` for ${escapeHtml(dateVal)}` : ''}. Use <strong>+ New Batch</strong> in Inventory to record stock purchases.</p>`;
-      return;
-    }
-
-    listEl.innerHTML = batches.map(b => {
-      const isSoldOut = b.status === 'sold_out';
-      const statusBadge = isSoldOut
-        ? `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--success-bg,rgba(34,197,94,0.12));color:var(--success);">Sold Out</span>`
-        : `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--theme-tint,rgba(249,115,22,0.12));color:var(--theme-color);">Open</span>`;
-
-      const rowsHtml = (b.items || []).map(it => {
-        const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
-        return `
-          <tr>
-            <td>${escapeHtml(it.name || '—')}</td>
-            <td class="rpt-cell-right">${Number(it.qty_bought || 0)}</td>
-            <td class="rpt-cell-right">${Number(it.qty_sold || 0)}</td>
-            <td class="rpt-cell-right">${rem}</td>
-            ${canSeeCost ? `
-              <td class="rpt-cell-right">${escapeHtml(_fmt(it.unit_cost || 0))}</td>
-              <td class="rpt-cell-right" style="color:${Number(it.realized_profit || 0) >= 0 ? 'var(--success)' : 'var(--danger)'};font-weight:600;">${escapeHtml(_fmt(it.realized_profit || 0))}</td>` : ''}
-          </tr>
-        `;
-      }).join('');
-
-      return `
-        <details class="card" style="margin-bottom:10px;padding:12px 14px;" open>
-          <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div>
-              <strong style="font-size:0.95rem;">${escapeHtml(b.label || b.batch_id || b.id)}</strong>
-              <span style="font-size:0.78rem;color:var(--text-muted);margin-left:6px;">${escapeHtml(b.date || '')}</span>
-              <span style="margin-left:6px;">${statusBadge}</span>
-            </div>
-            <div style="display:flex;gap:14px;font-size:0.84rem;flex-wrap:wrap;align-items:center;">
-              ${canSeeCost ? `
-                <span>Cost: <strong>${escapeHtml(_fmt(b.total_cost || 0))}</strong></span>
-                <span>Earned: <strong style="color:var(--success);">${escapeHtml(_fmt(b.realized_profit || 0))}</strong></span>
-                <span>Proj: <strong>${escapeHtml(_fmt(b.projected_profit || 0))}</strong></span>` : ''}
-              <span style="color:var(--text-muted);">Sold ${Number(b.sold_qty || 0)}/${Number(b.total_qty || 0)}</span>
-              ${can(_rbac, 'inventory.view') ? `<button type="button" class="btn btn-secondary btn-sm rpt-open-inv-batch-btn" style="padding:3px 10px;font-size:0.75rem;">Edit in Inventory →</button>` : ''}
-            </div>
-          </summary>
-          <div style="overflow-x:auto;margin-top:10px;">
-            ${(b.items || []).length === 0
-              ? `<p style="font-size:0.82rem;color:var(--text-muted);margin:4px 0 0;">No items in this batch yet — manage batches in Inventory.</p>`
-              : `<table class="inv-table" style="font-size:0.82rem;table-layout:fixed;width:100%;">
-                  <colgroup>
-                    ${canSeeCost ? `
-                      <col style="width:35%;">
-                      <col style="width:11%;">
-                      <col style="width:11%;">
-                      <col style="width:11%;">
-                      <col style="width:16%;">
-                      <col style="width:16%;">` : `
-                      <col style="width:52%;">
-                      <col style="width:16%;">
-                      <col style="width:16%;">
-                      <col style="width:16%;">`}
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th style="text-align:left;">Item</th>
-                      <th class="rpt-cell-right" style="text-align:right;">Bought</th>
-                      <th class="rpt-cell-right" style="text-align:right;">Sold</th>
-                      <th class="rpt-cell-right" style="text-align:right;">Left</th>
-                      ${canSeeCost ? `
-                        <th class="rpt-cell-right" style="text-align:right;">Unit Cost</th>
-                        <th class="rpt-cell-right" style="text-align:right;">Earned Profit</th>` : ''}
-                    </tr>
-                  </thead>
-                  <tbody>${rowsHtml}</tbody>
-                </table>`}
-          </div>
-        </details>
-      `;
-    }).join('');
-
-    listEl.querySelectorAll('.rpt-open-inv-batch-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        window.location.hash = '#/inventory/batches';
-      });
-    });
+    _allBatches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    _batchesLoaded = true;
+    _applyBatchFilters(container);
+    _renderBatches(container);
+    _updateBatchFilterBadge(container);
   } catch (err) {
     console.error('[Reports] Failed to load batches', err);
     listEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Failed to load batches. Please try again.</p>';
