@@ -183,6 +183,19 @@ service cloud.firestore {
       allow delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
     }
 
+    // ── customer_phone_index (single-doc phone -> customerId lookup for POS) ──
+
+    match /shops/{shopId}/customer_phone_index/{phoneKey} {
+      // Cashiers can look up a single phone at checkout without listing all customers
+      allow get: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow list: if false;
+      allow create, update: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow delete: if hasPermission(shopId, 'customers.view', true, false, false, false)
+        || (isAuthorized(shopId) && getRole(shopId) == 'owner');
+    }
+
     // ── batches (stock purchase batches + realized profit tracking) ───────────
 
     match /shops/{shopId}/batches/{batchId} {
@@ -229,6 +242,19 @@ service cloud.firestore {
       allow delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
     }
 
+    // ── customer_phone_index (single-doc phone -> customerId lookup for POS) ──
+
+    match /shops/{shopId}/customer_phone_index/{phoneKey} {
+      // Cashiers can look up a single phone at checkout without listing all customers
+      allow get: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow list: if false;
+      allow create, update: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow delete: if hasPermission(shopId, 'customers.view', true, false, false, false)
+        || (isAuthorized(shopId) && getRole(shopId) == 'owner');
+    }
+
     // ── access_requests (optional self-request flow when enabled by owner) ────
 
     match /shops/{shopId}/access_requests/{emailKey} {
@@ -239,6 +265,19 @@ service cloud.firestore {
         && hasConfig(shopId)
         && getConfig(shopId).get('accessMode', 'invite_only') == 'request_access';
       allow delete: if isAuthorized(shopId) && getRole(shopId) == 'owner';
+    }
+
+    // ── customer_phone_index (single-doc phone -> customerId lookup for POS) ──
+
+    match /shops/{shopId}/customer_phone_index/{phoneKey} {
+      // Cashiers can look up a single phone at checkout without listing all customers
+      allow get: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow list: if false;
+      allow create, update: if hasPermission(shopId, 'billing.create', true, false, true, false)
+        || hasPermission(shopId, 'customers.view', true, false, false, false);
+      allow delete: if hasPermission(shopId, 'customers.view', true, false, false, false)
+        || (isAuthorized(shopId) && getRole(shopId) == 'owner');
     }
 
   }

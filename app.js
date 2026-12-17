@@ -26,6 +26,8 @@ const NAV_ICONS = {
     <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>`,
   inventory: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
     <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>`,
+  customers: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
   reports: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
     <line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -38,9 +40,12 @@ const NAV_ITEMS = [
   { route: 'dashboard', label: 'Dashboard' },
   { route: 'billing', label: 'Sale' },
   { route: 'inventory', label: 'Inventory' },
+  { route: 'customers', label: 'Customers' },
   { route: 'reports', label: 'Reports' },
   { route: 'settings', label: 'Settings' },
 ];
+
+const MOBILE_PRIMARY_ROUTES = ['dashboard', 'billing', 'inventory', 'reports', 'settings'];
 
 const SHOP_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
   <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>`;
@@ -51,6 +56,7 @@ function _getAuthorizedNavItems(rbac) {
   if (can(rbac, 'dashboard.view')) items.push({ route: 'dashboard', href: '#/dashboard', label: 'Dashboard' });
   if (can(rbac, 'billing.create')) items.push({ route: 'billing', href: '#/billing', label: 'Sale' });
   if (can(rbac, 'inventory.view')) items.push({ route: 'inventory', href: '#/inventory', label: 'Inventory' });
+  if (can(rbac, 'customers.view')) items.push({ route: 'customers', href: '#/customers', label: 'Customers' });
 
   const canSales = can(rbac, 'reports.view');
   const canCust = can(rbac, 'customers.view');
@@ -75,16 +81,51 @@ function buildNavItem(r, forSidebar) {
   return `<a href="${href}" data-route="${r.route}" aria-label="${r.label}">${icon}${r.label}</a>`;
 }
 
+function _partitionMobileNav(navItems) {
+  if (navItems.length <= 5) {
+    return { primary: navItems, overflow: [] };
+  }
+  const primary = [];
+  const overflow = [];
+  for (const item of navItems) {
+    if (MOBILE_PRIMARY_ROUTES.includes(item.route) && primary.length < 5) {
+      primary.push(item);
+    } else {
+      overflow.push(item);
+    }
+  }
+  return { primary, overflow };
+}
+
+function _renderMobileOverflowMenu(overflow) {
+  const wrap = document.getElementById('mobile-more-wrap');
+  const menu = document.getElementById('mobile-more-menu');
+  if (!wrap || !menu) return;
+  if (!overflow || overflow.length === 0) {
+    wrap.style.display = 'none';
+    menu.innerHTML = '';
+    return;
+  }
+  wrap.style.display = '';
+  menu.innerHTML = overflow.map(r => {
+    const icon = NAV_ICONS[r.route] || '';
+    const href = r.href || `#/${r.route}`;
+    return `<a href="${href}" data-route="${r.route}" class="mobile-more-item" role="menuitem">${icon}<span>${r.label}</span></a>`;
+  }).join('');
+}
+
 function _applyRoleNav(rbac) {
   const navItems = _getAuthorizedNavItems(rbac);
   const sidebarNav = document.getElementById('sidebar-nav-list');
   if (sidebarNav) {
     sidebarNav.innerHTML = navItems.map(r => buildNavItem(r, true)).join('');
   }
+  const { primary, overflow } = _partitionMobileNav(navItems);
   const mobileNav = document.getElementById('app-nav');
   if (mobileNav) {
-    mobileNav.innerHTML = navItems.map(r => buildNavItem(r, false)).join('');
+    mobileNav.innerHTML = primary.map(r => buildNavItem(r, false)).join('');
   }
+  _renderMobileOverflowMenu(overflow);
   const roleEl = document.getElementById('sidebar-role');
   if (roleEl && rbac?.role) {
     const meta = ROLE_META[rbac.role];
@@ -136,6 +177,14 @@ function mountAppShell(rbac = null) {
       : `<span class="header-brand-wordmark">${SHOP_NAME}</span>`}
           </div>
           <div id="header-actions">
+          <div id="mobile-more-wrap" class="mobile-more-wrap" style="display:none;">
+            <button id="mobile-more-btn" class="header-icon-btn" aria-label="More navigation" aria-haspopup="true" aria-expanded="false" title="More pages">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>
+              </svg>
+            </button>
+            <div id="mobile-more-menu" class="mobile-more-menu" role="menu" style="display:none;"></div>
+          </div>
           <button id="dark-mode-header-btn" class="header-icon-btn" aria-label="Toggle dark mode" title="Toggle dark mode">
             <svg id="dark-mode-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
@@ -232,6 +281,32 @@ function _initHeaderControls() {
       }
     });
   }
+
+  const moreBtn = document.getElementById('mobile-more-btn');
+  const moreMenu = document.getElementById('mobile-more-menu');
+  const moreWrap = document.getElementById('mobile-more-wrap');
+  if (moreBtn && moreMenu && moreWrap) {
+    const _closeMoreMenu = () => {
+      moreMenu.style.display = 'none';
+      moreBtn.setAttribute('aria-expanded', 'false');
+    };
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = moreMenu.style.display === 'none';
+      moreMenu.style.display = open ? 'block' : 'none';
+      moreBtn.setAttribute('aria-expanded', String(open));
+    });
+    moreMenu.addEventListener('click', () => _closeMoreMenu());
+    document.addEventListener('click', (e) => {
+      if (!moreWrap.contains(e.target)) _closeMoreMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && moreMenu.style.display !== 'none') {
+        _closeMoreMenu();
+        moreBtn.focus();
+      }
+    });
+  }
 }
 
 
@@ -268,7 +343,7 @@ async function _updateSidebarBrand() {
     // Update browser tab title to use actual shop name (not the hardcoded default)
     if (shopName) {
       const route = window.location.hash.replace('#/', '').split('/')[0] || 'dashboard';
-      const _routeTitles = { dashboard: 'Dashboard', billing: 'New Sale', inventory: 'Inventory', reports: 'Reports', settings: 'Settings', receipt: 'Receipt', adminSettings: 'Admin Settings' };
+      const _routeTitles = { dashboard: 'Dashboard', billing: 'New Sale', inventory: 'Inventory', customers: 'Customers', reports: 'Reports', settings: 'Settings', receipt: 'Receipt', adminSettings: 'Admin Settings' };
       document.title = (_routeTitles[route] ? _routeTitles[route] + ' \u2014 ' : '') + shopName;
     }
   } catch (err) {
@@ -444,7 +519,7 @@ onAuthStateChanged(auth, async (user) => {
 });
 
 // ----- Route Handler -----
-const PROTECTED_ROUTES = ['dashboard', 'billing', 'inventory', 'reports', 'settings', 'receipt', 'adminSettings'];
+const PROTECTED_ROUTES = ['dashboard', 'billing', 'inventory', 'customers', 'reports', 'settings', 'receipt', 'adminSettings'];
 
 async function handleRoute() {
   const hash = window.location.hash;
@@ -485,13 +560,19 @@ async function handleRoute() {
     return;
   }
 
-  // Update active nav links (both bottom nav and sidebar)
+  // Update active nav links (both bottom nav, sidebar, and mobile overflow menu)
   document.querySelectorAll('[data-route]').forEach(link => {
     link.classList.toggle('active', link.dataset.route === route);
   });
+  const moreBtn = document.getElementById('mobile-more-btn');
+  const moreMenu = document.getElementById('mobile-more-menu');
+  if (moreBtn && moreMenu) {
+    const hasActiveOverflow = Boolean(moreMenu.querySelector(`[data-route="${route}"]`));
+    moreBtn.classList.toggle('active', hasActiveOverflow);
+  }
 
   // Update browser tab title per route (header always shows shop name/logo)
-  const _routeTitles = { dashboard: 'Dashboard', billing: 'New Sale', inventory: 'Inventory', reports: 'Reports', settings: 'Settings', receipt: 'Receipt', adminSettings: 'Admin Settings' };
+  const _routeTitles = { dashboard: 'Dashboard', billing: 'New Sale', inventory: 'Inventory', customers: 'Customers', reports: 'Reports', settings: 'Settings', receipt: 'Receipt', adminSettings: 'Admin Settings' };
   document.title = (_routeTitles[route] ? _routeTitles[route] + ' — ' : '') + SHOP_NAME;
 
   // Lazy load and render the route module
@@ -625,6 +706,14 @@ function _initDesktopKeyboardShortcuts() {
         return;
       }
 
+      // If on customer edit screen, trigger save
+      const custSaveBtn = document.getElementById('cust-edit-save-btn');
+      if (custSaveBtn && !custSaveBtn.disabled && custSaveBtn.offsetParent !== null) {
+        e.preventDefault();
+        custSaveBtn.click();
+        return;
+      }
+
       // If on billing screen and no modal open, trigger submit/pay
       const submitBtn = document.getElementById('submit-btn');
       if (submitBtn && !submitBtn.disabled && submitBtn.offsetParent !== null) {
@@ -635,8 +724,14 @@ function _initDesktopKeyboardShortcuts() {
       return;
     }
 
-    // 3. ADD ITEM: Alt+N or Alt+A
+    // 3. ADD ITEM / CUSTOMER: Alt+N or Alt+A
     if (e.altKey && (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'a')) {
+      const addCustBtn = document.getElementById('cust-add-btn');
+      if (addCustBtn && addCustBtn.offsetParent !== null) {
+        e.preventDefault();
+        addCustBtn.click();
+        return;
+      }
       const addInvBtn = document.getElementById('inv-add-fab');
       if (addInvBtn && addInvBtn.offsetParent !== null) {
         e.preventDefault();
@@ -651,9 +746,18 @@ function _initDesktopKeyboardShortcuts() {
       }
     }
 
+    // 3b. QUICK NAV CUSTOMERS: Alt+C
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+      if (!hasOpenModals() && can(currentRBAC, 'customers.view')) {
+        e.preventDefault();
+        window.location.hash = '#/customers';
+        return;
+      }
+    }
+
     // 4. FOCUS SEARCH: / or F2 (Only when NOT already typing inside an input)
     if ((e.key === '/' || e.key === 'F2') && !isInputFocused && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const searchInput = document.querySelector('#product-search, #inv-search, #rpt-search');
+      const searchInput = document.querySelector('#product-search, #inv-search, #rpt-search, #cust-search, #rpt-cust-phone');
       if (searchInput && searchInput.offsetParent !== null) {
         e.preventDefault();
         searchInput.focus();

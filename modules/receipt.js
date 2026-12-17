@@ -8,6 +8,7 @@ import {
   SHOP_NAME, SHOP_ID, CURRENCY, LOCALE, LOGO_URL, RECEIPT_FOOTER, THEME_COLOR, WHATSAPP_NUMBER
 } from '../shop.config.js';
 import { getCurrentRBAC, can, getDefaultRoute } from '../lib/rbac.js';
+import { resolveCustomerIdByPhone } from '../lib/customers.js';
 
 /** Normalises an Indian mobile number for wa.me URLs.
  *  Accepts: 10 digits, 9110-digits, +9110-digits.
@@ -450,13 +451,18 @@ export async function render(container, saleId) {
   const dataUrl = canvas.toDataURL('image/png');
   document.getElementById('receipt-img').src = dataUrl;
 
-  // Customer history link — only when sale has customer_phone and user has customers.view
-  if (sale.customer_phone && can(rbac, 'customers.view')) {
+  // Customer history link — only when sale has customer_phone/customer_id and user has customers.view
+  if ((sale.customer_id || sale.customer_phone) && can(rbac, 'customers.view')) {
     const custHistBtn = document.getElementById('btn-cust-history');
     if (custHistBtn) {
-      custHistBtn.addEventListener('click', e => {
+      custHistBtn.addEventListener('click', async e => {
         e.preventDefault();
-        window.location.hash = '#/reports/customers/' + encodeURIComponent(sale.customer_phone);
+        const targetId = sale.customer_id || await resolveCustomerIdByPhone(sale.customer_phone);
+        if (targetId) {
+          window.location.hash = `#/customers/${encodeURIComponent(targetId)}`;
+        } else {
+          window.location.hash = '#/customers';
+        }
       });
     }
   }
