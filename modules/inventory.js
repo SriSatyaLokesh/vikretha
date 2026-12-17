@@ -6,13 +6,13 @@
  */
 import { db, auth } from '../lib/firebase-init.js';
 import {
-  collection, doc, getDoc, onSnapshot, addDoc, updateDoc, deleteDoc,
-  writeBatch, increment, serverTimestamp
+  collection, doc, getDoc, getDocs, onSnapshot, addDoc, updateDoc, deleteDoc,
+  writeBatch, increment, serverTimestamp, query, where
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY } from '../shop.config.js';
 import { createModalShell } from '../lib/modal.js';
 import { toast } from '../lib/toast.js';
-import { computeWAC, calculateUnitMargin, isBarcodeDuplicate, applyGst, computeBatchTotals } from '../lib/costing.js';
+import { computeWAC, calculateUnitMargin, isBarcodeDuplicate, applyGst, computeBatchTotals, recomputeWACOnBatchRemoval } from '../lib/costing.js';
 import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // ── Module State ──────────────────────────────────────────────
@@ -28,6 +28,10 @@ let _typeFilter      = new Set();
 let _brandFilter     = new Set();
 let _priceMin        = '';
 let _priceMax        = '';
+let _invTab          = 'items';
+let _batchViewSearch = '';
+let _batchViewStatus = 'all';
+let _batchViewDate   = '';
 let _gstConfig       = { purchaseGstPct: 5, sellingGstPct: 5 };
 let _rbac            = null;
 
@@ -232,29 +236,42 @@ function _syncMultiSelect(container, { btnId, menuId, defaultLabel, pluralLabel,
 }
 
 // ── Entry Point ───────────────────────────────────────────────
-export async function render(container) {
+export async function render(container, routeParam = null) {
   _unsub?.();
   _unsubBatches?.();
   if (_docFilterClick) {
     document.removeEventListener('click', _docFilterClick);
     _docFilterClick = null;
   }
-  _items        = [];
-  _batches      = [];
-  _sortMode     = 'name';
-  _search       = '';
-  _batchFilter  = new Set();
-  _typeFilter   = new Set();
-  _brandFilter  = new Set();
-  _priceMin     = '';
-  _priceMax     = '';
-  _rbac         = await getCurrentRBAC();
+  _items           = [];
+  _batches         = [];
+  _sortMode        = 'name';
+  _search          = '';
+  _batchFilter     = new Set();
+  _typeFilter      = new Set();
+  _brandFilter     = new Set();
+  _priceMin        = '';
+  _priceMax        = '';
+  _batchViewSearch = '';
+  _batchViewStatus = 'all';
+  _batchViewDate   = '';
+  _rbac            = await getCurrentRBAC();
 
   const canEdit    = can(_rbac, 'inventory.edit');
   const canBatches = can(_rbac, 'batches.manage');
+  _invTab = (routeParam === 'batches' && canBatches) ? 'batches' : 'items';
 
   container.innerHTML = `
     <div id="inv-screen">
+      ${canBatches ? `
+        <div class="rpt-tabs" role="tablist" aria-label="Inventory sections" style="margin-bottom:14px;">
+          <button type="button" class="rpt-tab${_invTab === 'items' ? ' active' : ''}" id="inv-tab-items"
+                  role="tab" aria-selected="${_invTab === 'items'}" data-inv-tab="items">Items</button>
+          <button type="button" class="rpt-tab${_invTab === 'batches' ? ' active' : ''}" id="inv-tab-batches"
+                  role="tab" aria-selected="${_invTab === 'batches'}" data-inv-tab="batches">Stock by Batches</button>
+        </div>
+      ` : ''}
+      <div id="inv-items-pane" style="display:${_invTab === 'items' ? 'block' : 'none'};">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap;">
         <div class="billing-search-wrap" style="flex:1;min-width:200px;margin-bottom:0;">
           <span class="billing-search-icon">
@@ -316,8 +333,101 @@ export async function render(container) {
         </table>
       </div>
       <div id="inv-mobile-list" class="inv-mobile-list"></div>
+      </div>
+      ${canBatches ? `
+        <div id="inv-batches-pane" style="display:${_invTab === 'batches' ? 'block' : 'none'};">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
+            <div class="billing-search-wrap" style="flex:1;min-width:200px;margin-bottom:0;">
+              <span class="billing-search-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+                </svg>
+              </span>
+              <input id="inv-batch-search" type="search" autocomplete="off"
+                class="billing-search-input" placeholder="Search batch or item…"
+                aria-label="Search batches or items">
+            </div>
+            <select id="inv-batch-status" class="billing-filter-select" style="flex:0 0 auto;min-width:120px;" aria-label="Filter batches by status">
+              <option value="all">All Status</option>
+              <option value="open">Open</option>
+              <option value="sold_out">Sold Out</option>
+            </select>
+            <input id="inv-batch-date" type="date" class="billing-filter-select" style="flex:0 0 auto;min-width:145px;background-image:none;padding-right:10px;" aria-label="Filter batches by date" />
+            <button type="button" id="inv-batch-reset" class="btn btn-ghost btn-sm" style="height:38px;white-space:nowrap;" disabled>Reset</button>
+            <button type="button" id="inv-batches-new-btn" class="btn btn-primary btn-sm">📦 + New Batch</button>
+          </div>
+          <div id="inv-batches-list"></div>
+        </div>
+      ` : ''}
     </div>
   `;
+
+  if (canBatches) {
+    const tabBtns = [...container.querySelectorAll('[data-inv-tab]')];
+    tabBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.invTab;
+        const targetHash = target === 'batches' ? '#/inventory/batches' : '#/inventory';
+        if (window.location.hash !== targetHash) window.location.hash = targetHash;
+      });
+      btn.addEventListener('keydown', e => {
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const next = tabBtns[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabBtns.length) % tabBtns.length];
+          next.focus();
+          next.click();
+        }
+      });
+    });
+
+    const bSearchEl = container.querySelector('#inv-batch-search');
+    const bStatusEl = container.querySelector('#inv-batch-status');
+    const bDateEl   = container.querySelector('#inv-batch-date');
+    const bResetEl  = container.querySelector('#inv-batch-reset');
+    const bNewBtn   = container.querySelector('#inv-batches-new-btn');
+    const bListEl   = container.querySelector('#inv-batches-list');
+
+    bSearchEl?.addEventListener('input', () => { _batchViewSearch = bSearchEl.value; _renderBatchesPane(container); });
+    bStatusEl?.addEventListener('change', () => { _batchViewStatus = bStatusEl.value; _renderBatchesPane(container); });
+    bDateEl?.addEventListener('change', () => { _batchViewDate = bDateEl.value; _renderBatchesPane(container); });
+    bResetEl?.addEventListener('click', () => {
+      _batchViewSearch = '';
+      _batchViewStatus = 'all';
+      _batchViewDate   = '';
+      if (bSearchEl) bSearchEl.value = '';
+      if (bStatusEl) bStatusEl.value = 'all';
+      if (bDateEl)   bDateEl.value   = '';
+      _renderBatchesPane(container);
+    });
+    bNewBtn?.addEventListener('click', () => _showNewBatchModal());
+
+    bListEl?.addEventListener('click', e => {
+      const tagBtn = e.target.closest('.inv-tag-batch-btn');
+      if (tagBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const bDoc = _batches.find(x => x.id === tagBtn.dataset.tagBatch);
+        if (bDoc) _showTagItemsToBatchModal(bDoc);
+        return;
+      }
+      const delBtn = e.target.closest('.inv-delete-batch-btn');
+      if (delBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const bDoc = _batches.find(x => x.id === delBtn.dataset.deleteBatch);
+        if (bDoc) _showDeleteBatchModal(bDoc);
+        return;
+      }
+      const editQtyBtn = e.target.closest('.inv-edit-batch-qty-btn');
+      if (editQtyBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const bDoc = _batches.find(x => x.id === editQtyBtn.dataset.batchId);
+        const idx  = parseInt(editQtyBtn.dataset.itemIdx, 10);
+        if (bDoc && !Number.isNaN(idx)) _showEditBatchItemQtyModal(bDoc, idx);
+      }
+    });
+  }
 
   const searchEl = container.querySelector('#inv-search');
   const sortName = container.querySelector('#sort-name');
@@ -532,6 +642,7 @@ export async function render(container) {
     snapshot => {
       _items = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
       _renderList(container);
+      if (canBatches) _renderBatchesPane(container);
     }
   );
 
@@ -549,6 +660,7 @@ export async function render(container) {
             return tb - ta;
           });
         _renderList(container);
+        _renderBatchesPane(container);
       }
     );
   }
@@ -1379,19 +1491,27 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
 
   const updateGstPreviews = () => {
     const rawSp = parseFloat(priceInput.value);
-    if (sellingGstCb.checked && !isNaN(rawSp) && rawSp > 0) {
-      const finalSp = applyGst(rawSp, sellingGstPct);
+    if (sellingGstCb.checked) {
       sellingGstPreview.style.display = 'block';
-      sellingGstPreview.textContent = `Final: ${CURRENCY}${finalSp.toFixed(2)} (incl. ${sellingGstPct}% GST)`;
+      if (!isNaN(rawSp) && rawSp > 0) {
+        const finalSp = applyGst(rawSp, sellingGstPct);
+        sellingGstPreview.textContent = `Final: ${CURRENCY}${finalSp.toFixed(2)} (incl. ${sellingGstPct}% GST)`;
+      } else {
+        sellingGstPreview.textContent = `Enter selling price to see +${sellingGstPct}% GST total`;
+      }
     } else {
       sellingGstPreview.style.display = 'none';
     }
 
     const rawPp = parseFloat(costInput.value);
-    if (purchaseGstCb.checked && !isNaN(rawPp) && rawPp >= 0) {
-      const finalPp = applyGst(rawPp, purchaseGstPct);
+    if (purchaseGstCb.checked) {
       purchaseGstPreview.style.display = 'block';
-      purchaseGstPreview.textContent = `Final: ${CURRENCY}${finalPp.toFixed(2)} (incl. ${purchaseGstPct}% GST)`;
+      if (!isNaN(rawPp) && rawPp >= 0) {
+        const finalPp = applyGst(rawPp, purchaseGstPct);
+        purchaseGstPreview.textContent = `Final: ${CURRENCY}${finalPp.toFixed(2)} (incl. ${purchaseGstPct}% GST)`;
+      } else {
+        purchaseGstPreview.textContent = `Enter purchase cost to see +${purchaseGstPct}% GST total`;
+      }
     } else {
       purchaseGstPreview.style.display = 'none';
     }
@@ -2444,3 +2564,664 @@ function _showNewBatchModal() {
 
   sheet.appendChild(form);
 }
+
+
+// ── Stock by Batches Screen (Operations) ──────────────────────
+function _renderBatchesPane(container) {
+  const listEl  = container.querySelector('#inv-batches-list');
+  const resetEl = container.querySelector('#inv-batch-reset');
+  if (!listEl) return;
+
+  const hasFilters = Boolean(_batchViewSearch.trim() || _batchViewStatus !== 'all' || _batchViewDate);
+  if (resetEl) resetEl.disabled = !hasFilters;
+
+  const q = _batchViewSearch.trim().toLowerCase();
+  const filtered = _batches.filter(b => {
+    if (_batchViewStatus === 'open' && b.status === 'sold_out') return false;
+    if (_batchViewStatus === 'sold_out' && b.status !== 'sold_out') return false;
+    if (_batchViewDate && b.date !== _batchViewDate) return false;
+    if (q) {
+      const lblMatch = String(b.label || b.batch_id || b.id).toLowerCase().includes(q);
+      const itemMatch = (b.items || []).some(it => String(it.name || '').toLowerCase().includes(q));
+      if (!lblMatch && !itemMatch) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:36px 20px;"><p>No purchase batches match${hasFilters ? ' the selected filters' : ' yet. Click <strong>📦 + New Batch</strong> to create one'}.</p></div>`;
+    return;
+  }
+
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const fmt = v => `${CURRENCY}${Number(v || 0).toFixed(2)}`;
+
+  listEl.innerHTML = filtered.map(b => {
+    const isSoldOut = b.status === 'sold_out';
+    const statusBadge = isSoldOut
+      ? `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--success-bg,rgba(34,197,94,0.12));color:var(--success);">Sold Out</span>`
+      : `<span style="font-size:0.7rem;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--theme-tint,rgba(249,115,22,0.12));color:var(--theme-color);">Open</span>`;
+
+    const rowsHtml = (b.items || []).map((it, idx) => {
+      const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+      const sizeText = it.size_key ? ` <span style="font-size:0.74rem;color:var(--text-muted);">(${escapeHtml(it.size_key)})</span>` : '';
+      return `
+        <tr>
+          <td>${escapeHtml(it.name || '—')}${sizeText}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${Number(it.qty_bought || 0)}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${Number(it.qty_sold || 0)}</td>
+          <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums;">${rem}</td>
+          ${canSeeCost ? `<td style="text-align:right;font-variant-numeric:tabular-nums;">${escapeHtml(fmt(it.unit_cost || 0))}</td>` : ''}
+          <td style="text-align:right;">
+            <button type="button" class="btn btn-ghost btn-sm inv-edit-batch-qty-btn"
+                    data-batch-id="${escapeHtml(b.id)}" data-item-idx="${idx}"
+                    style="padding:2px 8px;font-size:0.75rem;">Edit Qty</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <details class="card" style="margin-bottom:10px;padding:12px 14px;" open>
+        <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong style="font-size:0.95rem;">${escapeHtml(b.label || b.batch_id || b.id)}</strong>
+            <span style="font-size:0.78rem;color:var(--text-muted);margin-left:6px;">${escapeHtml(b.date || '')}</span>
+            <span style="margin-left:6px;">${statusBadge}</span>
+          </div>
+          <div style="display:flex;gap:12px;font-size:0.84rem;flex-wrap:wrap;align-items:center;">
+            ${canSeeCost ? `<span>Cost: <strong>${escapeHtml(fmt(b.total_cost || 0))}</strong></span>` : ''}
+            <span style="color:var(--text-muted);">Sold ${Number(b.sold_qty || 0)}/${Number(b.total_qty || 0)}</span>
+            ${!isSoldOut ? `<button type="button" class="btn btn-secondary btn-sm inv-tag-batch-btn" data-tag-batch="${escapeHtml(b.id)}" style="padding:3px 10px;font-size:0.75rem;">+ Tag Items</button>` : ''}
+            <button type="button" class="btn btn-danger btn-sm inv-delete-batch-btn" data-delete-batch="${escapeHtml(b.id)}" style="padding:3px 10px;font-size:0.75rem;">Delete</button>
+          </div>
+        </summary>
+        <div style="overflow-x:auto;margin-top:10px;">
+          ${(b.items || []).length === 0
+            ? `<p style="font-size:0.82rem;color:var(--text-muted);margin:4px 0 0;">No items in this batch yet — click <strong>+ Tag Items</strong> or add items in the Items tab.</p>`
+            : `<table class="inv-table" style="font-size:0.82rem;width:100%;">
+                <thead>
+                  <tr>
+                    <th style="text-align:left;">Item</th>
+                    <th style="text-align:right;">Bought</th>
+                    <th style="text-align:right;">Sold</th>
+                    <th style="text-align:right;">Remaining</th>
+                    ${canSeeCost ? `<th style="text-align:right;">Unit Cost</th>` : ''}
+                    <th style="text-align:right;"></th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>`}
+        </div>
+      </details>
+    `;
+  }).join('');
+}
+
+function _showEditBatchItemQtyModal(batchDoc, itemIdx) {
+  const entry = (batchDoc.items || [])[itemIdx];
+  if (!entry) return;
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const oldBought = Number(entry.qty_bought || 0);
+  const qtySold = Number(entry.qty_sold || 0);
+  const oldCost = Number(entry.unit_cost || 0);
+  const invItem = _items.find(it => it.id === entry.item_id);
+
+  const { sheet, close: _close } = createModalShell({
+    title: `Edit Batch Qty — ${entry.name || 'Item'}`,
+    size: 'sm',
+    confirmOnDiscard: false
+  });
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  body.innerHTML = `
+    <div style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:12px;">
+      Batch: <strong>${escapeHtml(batchDoc.label || batchDoc.batch_id || batchDoc.id)}</strong>
+      ${entry.size_key ? ` · Size: <strong>${escapeHtml(entry.size_key)}</strong>` : ''}
+      · Already sold: <strong>${qtySold}</strong>
+    </div>
+    <div style="margin-bottom:12px;">
+      <label for="edit-batch-bought" style="display:block;font-size:0.82rem;font-weight:500;color:var(--text-secondary);margin-bottom:6px;">
+        Bought Quantity (min ${qtySold})
+      </label>
+      <input id="edit-batch-bought" type="number" min="${qtySold}" step="1" value="${oldBought}" style="${_inputStyle()}" />
+    </div>
+    ${canSeeCost ? `
+      <div style="margin-bottom:12px;">
+        <label for="edit-batch-cost" style="display:block;font-size:0.82rem;font-weight:500;color:var(--text-secondary);margin-bottom:6px;">
+          Unit Cost (${escapeHtml(CURRENCY)})
+        </label>
+        <input id="edit-batch-cost" type="number" min="0" step="0.01" value="${oldCost}" style="${_inputStyle()}" />
+      </div>
+    ` : ''}
+    <div id="edit-batch-preview" style="font-size:0.8rem;color:var(--text-secondary);background:var(--bg-app);padding:8px 10px;border-radius:6px;margin-bottom:8px;"></div>
+    <div id="edit-batch-err" style="color:var(--danger);font-size:0.82rem;display:none;"></div>
+  `;
+
+  const footer = document.createElement('div');
+  footer.className = 'modal-footer';
+  footer.innerHTML = `
+    <button type="button" id="edit-batch-cancel" class="btn btn-secondary">Cancel</button>
+    <button type="button" id="edit-batch-save" class="btn btn-primary">Save Changes</button>
+  `;
+
+  sheet.appendChild(body);
+  sheet.appendChild(footer);
+
+  const boughtEl  = body.querySelector('#edit-batch-bought');
+  const costEl    = body.querySelector('#edit-batch-cost');
+  const previewEl = body.querySelector('#edit-batch-preview');
+  const errEl     = body.querySelector('#edit-batch-err');
+  const cancelBtn = footer.querySelector('#edit-batch-cancel');
+  const saveBtn   = footer.querySelector('#edit-batch-save');
+
+  const updatePreview = () => {
+    const newBought = parseInt(boughtEl.value, 10);
+    if (Number.isNaN(newBought) || newBought < qtySold) {
+      previewEl.textContent = `Enter a quantity of ${qtySold} or more.`;
+      return;
+    }
+    const delta = newBought - oldBought;
+    const newRem = newBought - qtySold;
+    const curInvStock = invItem
+      ? (entry.size_key && invItem.sizes?.[entry.size_key] ? Number(invItem.sizes[entry.size_key].stock || 0) : Number(invItem.stock || 0))
+      : null;
+    const deltaText = delta === 0 ? 'No stock change' : (delta > 0 ? `+${delta} to inventory` : `${delta} from inventory`);
+    previewEl.innerHTML = `New batch remaining: <strong>${newRem}</strong> · ${deltaText}${curInvStock != null ? ` (Item stock: ${curInvStock} → <strong>${Math.max(0, curInvStock + delta)}</strong>)` : ''}`;
+  };
+  updatePreview();
+  boughtEl.addEventListener('input', updatePreview);
+  boughtEl.focus();
+  boughtEl.select();
+
+  cancelBtn.addEventListener('click', () => _close(false));
+
+  saveBtn.addEventListener('click', async () => {
+    errEl.style.display = 'none';
+    const newBought = parseInt(boughtEl.value, 10);
+    const newCost = costEl ? parseFloat(costEl.value) : oldCost;
+    if (Number.isNaN(newBought) || newBought < qtySold) {
+      errEl.textContent = `Bought quantity must be at least ${qtySold} (already sold).`;
+      errEl.style.display = 'block';
+      return;
+    }
+    if (Number.isNaN(newCost) || newCost < 0) {
+      errEl.textContent = 'Unit cost must be 0 or more.';
+      errEl.style.display = 'block';
+      return;
+    }
+
+    const delta = newBought - oldBought;
+    const roundedCost = Math.round(newCost * 100) / 100;
+    const oldLineCost = Number(entry.line_cost != null ? entry.line_cost : (oldBought * oldCost));
+    const newLineCost = Math.round(newBought * roundedCost * 100) / 100;
+    const costDelta = Math.round((newLineCost - oldLineCost) * 100) / 100;
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving…';
+
+    try {
+      const updatedItems = (batchDoc.items || []).map((it, i) => {
+        if (i !== itemIdx) return { ...it };
+        return {
+          ...it,
+          qty_bought: newBought,
+          qty_remaining: newBought - qtySold,
+          unit_cost: roundedCost,
+          line_cost: newLineCost
+        };
+      });
+
+      const totals = computeBatchTotals(updatedItems);
+      const totalRemaining = updatedItems.reduce((s, it) => {
+        const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+        return s + Math.max(0, rem);
+      }, 0);
+      const newStatus = totalRemaining <= 0 && totals.total_qty > 0 ? 'sold_out' : 'open';
+
+      const wb = writeBatch(db);
+      wb.update(doc(db, 'shops', SHOP_ID, 'batches', batchDoc.id), {
+        items: updatedItems,
+        total_qty: totals.total_qty,
+        total_cost: totals.total_cost,
+        projected_revenue: totals.projected_revenue,
+        projected_profit: totals.projected_profit,
+        status: newStatus,
+        updated_at: serverTimestamp()
+      });
+
+      if (costDelta !== 0 && batchDoc.date) {
+        wb.set(doc(db, 'shops', SHOP_ID, 'daily_summary', batchDoc.date), {
+          date: batchDoc.date,
+          batch_cost: increment(costDelta),
+          last_updated: serverTimestamp()
+        }, { merge: true });
+      }
+
+      if (entry.item_id && invItem && (delta !== 0 || roundedCost !== oldCost)) {
+        const invUpdates = {};
+        if (delta !== 0) {
+          if (entry.size_key && invItem.sizes?.[entry.size_key]) {
+            const curSizeStk = Number(invItem.sizes[entry.size_key].stock || 0);
+            invUpdates[`sizes.${entry.size_key}.stock`] = Math.max(0, curSizeStk + delta);
+          } else {
+            const curStk = Number(invItem.stock || 0);
+            invUpdates.stock = Math.max(0, curStk + delta);
+          }
+        }
+
+        // Recompute WAC across all batches including the updated entry
+        const remainingEntries = [];
+        for (const b of _batches) {
+          const itemsArr = b.id === batchDoc.id ? updatedItems : (b.items || []);
+          for (const bi of itemsArr) {
+            if (bi.item_id !== entry.item_id) continue;
+            const rem = Number(bi.qty_remaining != null ? bi.qty_remaining : (Number(bi.qty_bought || 0) - Number(bi.qty_sold || 0)));
+            if (rem > 0) remainingEntries.push({ qty_remaining: rem, unit_cost: Number(bi.unit_cost || 0) });
+          }
+        }
+        if (remainingEntries.length > 0) {
+          const sumQty = remainingEntries.reduce((s, e) => s + e.qty_remaining, 0);
+          const sumVal = remainingEntries.reduce((s, e) => s + e.qty_remaining * e.unit_cost, 0);
+          invUpdates.purchase_price = Math.round((sumVal / sumQty) * 100) / 100;
+        }
+
+        if (Object.keys(invUpdates).length > 0) {
+          wb.update(doc(db, 'shops', SHOP_ID, 'inventory', entry.item_id), invUpdates);
+        }
+      }
+
+      await wb.commit();
+      toast.success('Batch quantity updated!');
+      _close(true);
+    } catch (err) {
+      errEl.textContent = err.message || 'Failed to update batch quantity.';
+      errEl.style.display = 'block';
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save Changes';
+    }
+  });
+}
+
+async function _showTagItemsToBatchModal(batchDoc) {
+  const { sheet, close: _close } = createModalShell({
+    title: `Tag Items → ${batchDoc.label || batchDoc.batch_id || batchDoc.id}`,
+    size: 'lg'
+  });
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  sheet.appendChild(body);
+
+  const allItems = [..._items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const allocatedByItem = new Map();
+  for (const b of _batches) {
+    if (b.status === 'sold_out') continue;
+    for (const bi of (b.items || [])) {
+      const rem = Number(bi.qty_remaining != null ? bi.qty_remaining : (Number(bi.qty_bought || 0) - Number(bi.qty_sold || 0)));
+      if (rem > 0 && bi.item_id) {
+        allocatedByItem.set(bi.item_id, (allocatedByItem.get(bi.item_id) || 0) + rem);
+      }
+    }
+  }
+
+  const existingIds = new Set((batchDoc.items || []).map(it => it.item_id));
+  let showAll = false;
+  let searchQ = '';
+
+  body.innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+      <input id="tag-search" type="search" placeholder="Search items..." style="flex:1;min-width:160px;height:36px;padding:0 10px;border:1.5px solid var(--border);border-radius:var(--border-radius);font:inherit;font-size:0.85rem;background:var(--bg-surface);color:var(--text-primary);">
+      <label style="font-size:0.78rem;color:var(--text-secondary);display:flex;align-items:center;gap:5px;cursor:pointer;">
+        <input type="checkbox" id="tag-show-all" style="accent-color:var(--theme-color);">
+        Show already-tagged items
+      </label>
+    </div>
+    <div id="tag-items-list" style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:12px;"></div>
+    <div id="tag-err" style="color:var(--danger);font-size:0.84rem;margin-bottom:8px;display:none;"></div>
+    <button type="button" id="tag-save-btn" class="btn btn-primary btn-full">Tag Selected Items to Batch</button>
+  `;
+
+  const listWrap = body.querySelector('#tag-items-list');
+  const errEl    = body.querySelector('#tag-err');
+  const saveBtn  = body.querySelector('#tag-save-btn');
+  const selectedMap = new Map();
+  const canSeeCost = can(_rbac, 'cost_price.view');
+
+  const renderRows = () => {
+    const filtered = allItems.filter(it => {
+      if (existingIds.has(it.id)) return false;
+      if (!showAll && it.batch_id) return false;
+      if (searchQ && !String(it.name || '').toLowerCase().includes(searchQ.toLowerCase())) return false;
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      listWrap.innerHTML = '<p style="font-size:0.84rem;color:var(--text-muted);text-align:center;padding:16px 0;">No untagged items found.</p>';
+      return;
+    }
+
+    listWrap.innerHTML = filtered.map(it => {
+      const checked = selectedMap.has(it.id);
+      const sel = selectedMap.get(it.id);
+      const stock = Number(it.stock || 0);
+      const allocated = allocatedByItem.get(it.id) || 0;
+      const unallocated = Math.max(0, stock - allocated);
+      const qtyVal = sel ? sel.qty : (unallocated > 0 ? unallocated : stock);
+      const costVal = sel ? sel.unitCost : Number(it.purchase_price || 0);
+      const gridCols = canSeeCost ? 'auto 1fr 75px 90px' : 'auto 1fr 75px';
+      return `
+        <div class="tag-item-row" data-id="${escapeHtml(it.id)}" style="display:grid;grid-template-columns:${gridCols};gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-surface);">
+          <input type="checkbox" class="tag-cb" ${checked ? 'checked' : ''} style="accent-color:var(--theme-color);width:16px;height:16px;">
+          <div style="min-width:0;">
+            <div style="font-size:0.86rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(it.name || '')}</div>
+            <div style="font-size:0.72rem;color:var(--text-muted);">Stock: ${stock} · Allocated: ${allocated}/${stock} · Sell: ${CURRENCY}${Number(it.price || 0).toFixed(2)}</div>
+          </div>
+          <input type="number" class="tag-qty" min="1" value="${qtyVal}" title="Qty" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">
+          ${canSeeCost
+            ? `<input type="number" class="tag-cost" min="0" step="0.01" value="${costVal}" title="Unit Cost" style="height:32px;padding:0 6px;border:1px solid var(--border);border-radius:6px;font:inherit;font-size:0.82rem;background:var(--bg-primary);color:var(--text-primary);">`
+            : ''}
+        </div>
+      `;
+    }).join('');
+
+    listWrap.querySelectorAll('.tag-item-row').forEach(row => {
+      const id = row.dataset.id;
+      const item = allItems.find(x => x.id === id);
+      const cb = row.querySelector('.tag-cb');
+      const qtyEl = row.querySelector('.tag-qty');
+      const costEl = row.querySelector('.tag-cost');
+      const sync = () => {
+        if (cb.checked) {
+          selectedMap.set(id, {
+            item,
+            qty: parseInt(qtyEl.value, 10) || 0,
+            unitCost: costEl ? (parseFloat(costEl.value) || 0) : Number(item?.purchase_price || 0)
+          });
+        } else {
+          selectedMap.delete(id);
+        }
+      };
+      cb.addEventListener('change', sync);
+      qtyEl.addEventListener('input', sync);
+      if (costEl) costEl.addEventListener('input', sync);
+    });
+  };
+
+  renderRows();
+  body.querySelector('#tag-search').addEventListener('input', e => { searchQ = e.target.value; renderRows(); });
+  body.querySelector('#tag-show-all').addEventListener('change', e => { showAll = e.target.checked; renderRows(); });
+
+  saveBtn.addEventListener('click', async () => {
+    errEl.style.display = 'none';
+    const chosen = [...selectedMap.values()].filter(x => x.qty > 0);
+    if (chosen.length === 0) {
+      errEl.textContent = 'Select at least one item with Qty > 0.';
+      errEl.style.display = 'block';
+      return;
+    }
+
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Tagging...';
+    try {
+      const updatedItems = Array.isArray(batchDoc.items) ? batchDoc.items.map(x => ({ ...x })) : [];
+      let addedCost = 0;
+      const wb = writeBatch(db);
+
+      for (const { item, qty, unitCost } of chosen) {
+        const uc = Math.round(unitCost * 100) / 100;
+        const lc = Math.round(qty * uc * 100) / 100;
+        addedCost += lc;
+        updatedItems.push({
+          item_id: item.id,
+          name: item.name,
+          size_key: null,
+          qty_bought: qty,
+          qty_sold: 0,
+          qty_remaining: qty,
+          unit_cost: uc,
+          line_cost: lc,
+          selling_price_at_purchase: Math.round(Number(item.price || 0) * 100) / 100,
+          realized_revenue: 0,
+          realized_profit: 0
+        });
+        wb.update(doc(db, 'shops', SHOP_ID, 'inventory', item.id), { batch_id: batchDoc.id });
+      }
+
+      const totals = computeBatchTotals(updatedItems);
+      wb.update(doc(db, 'shops', SHOP_ID, 'batches', batchDoc.id), {
+        items: updatedItems,
+        total_qty: totals.total_qty,
+        total_cost: totals.total_cost,
+        projected_revenue: totals.projected_revenue,
+        projected_profit: totals.projected_profit,
+        status: 'open',
+        updated_at: serverTimestamp()
+      });
+
+      if (addedCost > 0 && batchDoc.date) {
+        wb.set(doc(db, 'shops', SHOP_ID, 'daily_summary', batchDoc.date), {
+          date: batchDoc.date,
+          batch_cost: increment(Math.round(addedCost * 100) / 100),
+          last_updated: serverTimestamp()
+        }, { merge: true });
+      }
+
+      await wb.commit();
+      toast.success(`Tagged ${chosen.length} item${chosen.length !== 1 ? 's' : ''} to batch!`);
+      _close(true);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.style.display = 'block';
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Tag Selected Items to Batch';
+    }
+  });
+}
+
+async function _commitChunkedBatchOps(ops) {
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const wb = writeBatch(db);
+    for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+      if (op.type === 'delete') wb.delete(op.ref);
+      else if (op.type === 'update') wb.update(op.ref, op.data);
+      else if (op.type === 'set') wb.set(op.ref, op.data, op.options || {});
+    }
+    await wb.commit();
+  }
+}
+
+function _showDeleteBatchModal(batchDoc) {
+  const batchTitle = batchDoc.label || batchDoc.batch_id || batchDoc.id;
+  const itemCount = (batchDoc.items || []).length;
+  const { sheet, close: _close } = createModalShell({
+    title: `Delete Batch — ${batchTitle}`,
+    size: 'md',
+    confirmOnDiscard: false
+  });
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  body.innerHTML = `
+    <p style="font-size:0.9rem;color:var(--text-primary);margin:0 0 14px;line-height:1.5;">
+      Are you sure you want to delete batch <strong>${escapeHtml(batchTitle)}</strong>
+      ${batchDoc.date ? `<span style="color:var(--text-muted);">(${escapeHtml(batchDoc.date)})</span>` : ''}
+      with <strong>${itemCount}</strong> line item${itemCount !== 1 ? 's' : ''}?
+    </p>
+    <label style="display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-app);cursor:pointer;margin-bottom:10px;">
+      <input type="checkbox" id="del-batch-delete-items" style="margin-top:3px;width:16px;height:16px;flex-shrink:0;accent-color:var(--danger);" />
+      <span style="font-size:0.85rem;color:var(--text-primary);line-height:1.45;">
+        <strong>Also delete items from inventory</strong><br>
+        <span style="font-size:0.78rem;color:var(--text-muted);">
+          Unchecked (default): items are detagged and remain in inventory.<br>
+          Checked: exclusive items are deleted; items shared with other batches have this batch's remaining stock subtracted and WAC recalculated.
+        </span>
+      </span>
+    </label>
+    <div id="del-batch-err" style="color:var(--danger);font-size:0.84rem;margin-top:8px;display:none;"></div>
+  `;
+
+  const footer = document.createElement('div');
+  footer.className = 'modal-footer';
+  footer.innerHTML = `
+    <button type="button" id="del-batch-cancel" class="btn btn-secondary">Cancel</button>
+    <button type="button" id="del-batch-confirm" class="btn btn-danger">Delete Batch</button>
+  `;
+
+  sheet.appendChild(body);
+  sheet.appendChild(footer);
+
+  const deleteItemsCb = body.querySelector('#del-batch-delete-items');
+  const errEl         = body.querySelector('#del-batch-err');
+  const cancelBtn     = footer.querySelector('#del-batch-cancel');
+  const confirmBtn    = footer.querySelector('#del-batch-confirm');
+
+  cancelBtn.addEventListener('click', () => _close(false));
+
+  confirmBtn.addEventListener('click', async () => {
+    errEl.style.display = 'none';
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = 'Deleting…';
+
+    try {
+      const deleteItems = Boolean(deleteItemsCb?.checked);
+      const [allBatchesSnap, taggedInvSnap] = await Promise.all([
+        getDocs(collection(db, 'shops', SHOP_ID, 'batches')),
+        getDocs(query(collection(db, 'shops', SHOP_ID, 'inventory'), where('batch_id', '==', batchDoc.id)))
+      ]);
+
+      const otherBatchesByItem = new Map();
+      allBatchesSnap.forEach(d => {
+        if (d.id === batchDoc.id) return;
+        const bData = d.data();
+        for (const it of (bData.items || [])) {
+          if (!it.item_id) continue;
+          if (!otherBatchesByItem.has(it.item_id)) otherBatchesByItem.set(it.item_id, []);
+          const rem = Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0)));
+          otherBatchesByItem.get(it.item_id).push({
+            batchId: d.id,
+            status: bData.status || 'open',
+            qty_remaining: Math.max(0, rem),
+            unit_cost: Number(it.unit_cost || 0)
+          });
+        }
+      });
+
+      const ops = [];
+      const taggedDocsMap = new Map();
+      taggedInvSnap.forEach(d => taggedDocsMap.set(d.id, d.data()));
+
+      if (!deleteItems) {
+        for (const [invId] of taggedDocsMap.entries()) {
+          const otherEntries = otherBatchesByItem.get(invId) || [];
+          const nextOpen = otherEntries.find(e => e.status !== 'sold_out');
+          ops.push({
+            type: 'update',
+            ref: doc(db, 'shops', SHOP_ID, 'inventory', invId),
+            data: { batch_id: nextOpen ? nextOpen.batchId : null }
+          });
+        }
+      } else {
+        const removedByItem = new Map();
+        for (const it of (batchDoc.items || [])) {
+          if (!it.item_id) continue;
+          const rem = Math.max(0, Number(it.qty_remaining != null ? it.qty_remaining : (Number(it.qty_bought || 0) - Number(it.qty_sold || 0))));
+          const unitCost = Number(it.unit_cost || 0);
+          if (!removedByItem.has(it.item_id)) {
+            removedByItem.set(it.item_id, { removedQty: 0, totalVal: 0, sizeRemovals: new Map() });
+          }
+          const agg = removedByItem.get(it.item_id);
+          agg.removedQty += rem;
+          agg.totalVal += rem * unitCost;
+          if (it.size_key) {
+            agg.sizeRemovals.set(it.size_key, (agg.sizeRemovals.get(it.size_key) || 0) + rem);
+          }
+        }
+
+        for (const invId of taggedDocsMap.keys()) {
+          if (!removedByItem.has(invId)) {
+            removedByItem.set(invId, { removedQty: 0, totalVal: 0, sizeRemovals: new Map() });
+          }
+        }
+
+        const missingIds = [...removedByItem.keys()].filter(id => !taggedDocsMap.has(id));
+        if (missingIds.length > 0) {
+          const fetched = await Promise.all(
+            missingIds.map(id => getDoc(doc(db, 'shops', SHOP_ID, 'inventory', id)))
+          );
+          fetched.forEach(snap => {
+            if (snap.exists()) taggedDocsMap.set(snap.id, snap.data());
+          });
+        }
+
+        for (const [itemId, agg] of removedByItem.entries()) {
+          const invData = taggedDocsMap.get(itemId);
+          if (!invData) continue;
+          const invRef = doc(db, 'shops', SHOP_ID, 'inventory', itemId);
+          const otherEntries = otherBatchesByItem.get(itemId) || [];
+
+          if (otherEntries.length === 0) {
+            ops.push({ type: 'delete', ref: invRef });
+          } else {
+            const curStock = Number(invData.stock || 0);
+            const curCost = Number(invData.purchase_price || 0);
+            const removedUnitCost = agg.removedQty > 0 ? (agg.totalVal / agg.removedQty) : 0;
+            const newStock = Math.max(0, curStock - agg.removedQty);
+            const newCost = recomputeWACOnBatchRemoval({
+              currentStock: curStock,
+              currentCost: curCost,
+              removedQty: agg.removedQty,
+              removedUnitCost,
+              remainingBatchEntries: otherEntries
+            });
+
+            const updates = { stock: newStock, purchase_price: newCost };
+            if (invData.batch_id === batchDoc.id) {
+              const nextOpen = otherEntries.find(e => e.status !== 'sold_out');
+              updates.batch_id = nextOpen ? nextOpen.batchId : null;
+            }
+            for (const [sizeKey, sRem] of agg.sizeRemovals.entries()) {
+              if (invData.sizes && invData.sizes[sizeKey]) {
+                updates[`sizes.${sizeKey}.stock`] = Math.max(0, Number(invData.sizes[sizeKey].stock || 0) - sRem);
+              }
+            }
+            ops.push({ type: 'update', ref: invRef, data: updates });
+          }
+        }
+      }
+
+      if (batchDoc.date) {
+        ops.push({
+          type: 'set',
+          ref: doc(db, 'shops', SHOP_ID, 'daily_summary', batchDoc.date),
+          data: {
+            date: batchDoc.date,
+            batch_cost: increment(-Math.round(Number(batchDoc.total_cost || 0) * 100) / 100),
+            batch_count: increment(-1),
+            last_updated: serverTimestamp()
+          },
+          options: { merge: true }
+        });
+      }
+
+      ops.push({ type: 'delete', ref: doc(db, 'shops', SHOP_ID, 'batches', batchDoc.id) });
+
+      await _commitChunkedBatchOps(ops);
+      toast.success(deleteItems
+        ? 'Batch deleted and inventory updated.'
+        : 'Batch deleted and items detagged.');
+      _close(true);
+    } catch (err) {
+      console.error('[Inventory] Failed to delete batch', err);
+      errEl.textContent = err.message || 'Failed to delete batch.';
+      errEl.style.display = 'block';
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = 'Delete Batch';
+    }
+  });
+}
+
+
+
