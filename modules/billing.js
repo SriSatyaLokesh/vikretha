@@ -16,6 +16,7 @@ import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
 import { calculateSaleFinancials, findItemByBarcode, allocateSaleToBatches } from '../lib/costing.js';
 import { getCurrentRBAC, can } from '../lib/rbac.js';
+import { listCustomers, findCustomerByPhone, upsertCustomerOnSale } from '../lib/customers.js';
 
 // ── Module State ──────────────────────────────────────────────
 let _rbac      = null;
@@ -82,8 +83,7 @@ function _tryIncrementCartItem(item, availableStock = _getAvailableStock(item)) 
 // ── Customer Contact Book ─────────────────────────────────────
 async function _loadCustomers() {
   try {
-    const snap = await getDocs(collection(db, 'shops', SHOP_ID, 'customers'));
-    _customers = snap.docs.map(d => d.data());
+    _customers = await listCustomers();
   } catch (e) {
     console.warn('[Billing] Could not load customers', e);
   }
@@ -493,7 +493,7 @@ export async function render(container) {
       if (errEl) errEl.style.display = 'none';
     }
     // Auto-fill name when exact match found
-    const match = _customers.find(c => c.phone === raw);
+    const match = findCustomerByPhone(_customers, raw);
     if (match) {
       const nameEl = document.getElementById('customer-name');
       if (nameEl && !nameEl.value) nameEl.value = match.name;
@@ -1552,11 +1552,14 @@ async function _handleSubmit(container) {
       }
     }
 
+    const matchedCustomer = phone ? findCustomerByPhone(_customers, phone) : null;
+
     // 1. Sale document
     batch.set(saleRef, {
       saleId, timestamp: serverTimestamp(),
       items: cartArr, subtotal, discount: discAmount, total,
       cogs, gross_profit, profit_margin_pct,
+      customer_id: matchedCustomer?.id || null,
       customer_name: customerName,
       customer_phone: phone,
       payment_mode:  payMode,
@@ -1616,20 +1619,22 @@ async function _handleSubmit(container) {
 
     // Upsert customer contact (fire-and-forget, offline-safe)
     if (phone) {
-      const phoneKey = phone.replace(/\s+/g, '');
-      const custRef  = doc(db, 'shops', SHOP_ID, 'customers', phoneKey);
-      setDoc(custRef, {
-        name: customerName || '',
+      upsertCustomerOnSale({
         phone,
-        lastSaleAt: serverTimestamp()
-      }, { merge: true }).catch(e => console.warn('[Billing] customer upsert failed', e));
-      // Add to in-memory list immediately so datalist updates in this session
-      if (!_customers.find(c => c.phone === phone)) {
-        _customers.push({ name: customerName || '', phone });
-      } else {
-        const existing = _customers.find(c => c.phone === phone);
-        if (existing && customerName) existing.name = customerName;
-      }
+        name: customerName,
+        total,
+        knownCustomers: _customers
+      }).then(saved => {
+        if (!saved) return;
+        const existing = findCustomerByPhone(_customers, phone);
+        if (!existing) {
+          _customers.push({ ...saved, salesCount: 1, totalBilled: total });
+        } else {
+          if (saved.name) existing.name = saved.name;
+          existing.salesCount = (existing.salesCount || 0) + 1;
+          existing.totalBilled = (existing.totalBilled || 0) + total;
+        }
+      }).catch(e => console.warn('[Billing] customer upsert failed', e));
     }
 
     // Collect unique ad-hoc items by name (deduplicate repeated ad-hoc entries)

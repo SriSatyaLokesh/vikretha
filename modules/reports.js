@@ -14,6 +14,15 @@ import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
 import { getCurrentRBAC, can } from '../lib/rbac.js';
+import {
+  listCustomers,
+  getCustomerBills,
+  syncCustomerStatsFromBills,
+  ensureAllCustomersBackfilled,
+  adjustCustomerBilledTotal,
+  resolveCustomerIdByPhone,
+  normalizePhoneDigits
+} from '../lib/customers.js';
 
 // ── Module state ──────────────────────────────────────────────────────────────
 let _rbac     = null;
@@ -47,6 +56,7 @@ let _custPhone       = null;      // phone of customer whose bills are shown
 let _custBills       = [];        // customer bill QueryDocumentSnapshots
 let _custLastDoc     = null;
 let _custLoading     = false;
+let _custSort        = 'billed_desc';
 let _custSearchTimer = null;
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
@@ -563,7 +573,6 @@ async function _loadAllCustomers(container) {
   if (!resultEl) return;
 
   if (_custListLoaded) {
-    // Already loaded — just re-render with current search value
     const q = container.querySelector('#rpt-cust-phone')?.value.trim() || '';
     _renderCustomerList(_filterCustomers(q), resultEl, container);
     return;
@@ -572,25 +581,66 @@ async function _loadAllCustomers(container) {
   resultEl.innerHTML = '<div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading customers...</div>';
 
   try {
-    const snap = await getDocs(collection(db, 'shops', SHOP_ID, 'customers'));
-    _allCustomers   = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    _allCustomers   = await listCustomers();
     _custListLoaded = true;
+    _renderCustomerSummary(container);
     const q = container.querySelector('#rpt-cust-phone')?.value.trim() || '';
     _renderCustomerList(_filterCustomers(q), resultEl, container);
+    // TODO(remove-future-release): Temporary legacy backfill — remove once migrated
+    ensureAllCustomersBackfilled(_allCustomers).then(updated => {
+      if (!updated) return;
+      _renderCustomerSummary(container);
+      const curQ = container.querySelector('#rpt-cust-phone')?.value.trim() || '';
+      _renderCustomerList(_filterCustomers(curQ), resultEl, container);
+    });
   } catch (err) {
     console.error('Failed to load customers', err);
     resultEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Failed to load customers. Please try again.</p>';
   }
 }
 
+function _renderCustomerSummary(container) {
+  const sumEl = container.querySelector('#rpt-cust-summary');
+  if (!sumEl) return;
+  const totalCust = _allCustomers.length;
+  const totalBilled = _allCustomers.reduce((s, c) => s + Number(c.totalBilled || 0), 0);
+  const totalSales = _allCustomers.reduce((s, c) => s + Number(c.salesCount || 0), 0);
+  const repeatCust = _allCustomers.filter(c => Number(c.salesCount || 0) >= 2).length;
+  const avgSpend = totalCust > 0 ? totalBilled / totalCust : 0;
+
+  sumEl.innerHTML = `
+    <div class="rpt-stat-pill"><span class="rpt-stat-label">Customers</span><strong>${totalCust}</strong></div>
+    <div class="rpt-stat-pill"><span class="rpt-stat-label">Total Sales</span><strong>${totalSales}</strong></div>
+    <div class="rpt-stat-pill"><span class="rpt-stat-label">Total Billed</span><strong>${escapeHtml(_fmt(totalBilled))}</strong></div>
+    <div class="rpt-stat-pill"><span class="rpt-stat-label">Repeat</span><strong>${repeatCust}</strong></div>
+    <div class="rpt-stat-pill"><span class="rpt-stat-label">Avg / Customer</span><strong>${escapeHtml(_fmt(avgSpend))}</strong></div>
+  `;
+}
+
 function _filterCustomers(q) {
-  if (!q) return _allCustomers;
-  const lower  = q.toLowerCase();
-  const digits = q.replace(/\D/g, '');
-  return _allCustomers.filter(c => {
-    const nameMatch  = (c.name  || '').toLowerCase().includes(lower);
-    const phoneMatch = digits && (c.phone || c.id || '').replace(/\D/g, '').includes(digits);
-    return nameMatch || phoneMatch;
+  let list = _allCustomers;
+  if (q) {
+    const lower  = q.toLowerCase();
+    const digits = q.replace(/\D/g, '');
+    list = _allCustomers.filter(c => {
+      const nameMatch  = (c.name  || '').toLowerCase().includes(lower);
+      const emailMatch = (c.email || '').toLowerCase().includes(lower);
+      const gstinMatch = (c.gstin || '').toLowerCase().includes(lower);
+      const phoneMatch = digits && normalizePhoneDigits(c.phone || c.id).includes(digits);
+      return nameMatch || emailMatch || gstinMatch || phoneMatch;
+    });
+  }
+
+  return list.slice().sort((a, b) => {
+    if (_custSort === 'sales_desc') return (b.salesCount || 0) - (a.salesCount || 0);
+    if (_custSort === 'recent') {
+      const ta = a.lastSaleAt?.seconds ?? 0;
+      const tb = b.lastSaleAt?.seconds ?? 0;
+      return tb - ta;
+    }
+    if (_custSort === 'name_asc') return (a.name || a.phone || '').localeCompare(b.name || b.phone || '');
+    // default: billed_desc
+    return (b.totalBilled || 0) - (a.totalBilled || 0);
   });
 }
 
@@ -600,122 +650,159 @@ function _renderCustomerList(customers, resultEl, container) {
     return;
   }
 
-  resultEl.innerHTML = customers.map(c => {
-    const lastStr = c.lastSaleAt?.toDate
-      ? new Date(c.lastSaleAt.toDate()).toLocaleDateString(LOCALE, { dateStyle: 'short' })
-      : '';
-    return `<div class="rpt-cust-list-row" data-phone="${escapeHtml(c.phone || c.id)}"
-                 role="button" tabindex="0">
-      <div class="rpt-cust-list-info">
-        <span class="rpt-cust-list-name">${escapeHtml(c.name || '—')}</span>
-        <span class="rpt-cust-list-phone">${escapeHtml(c.phone || c.id)}</span>
-      </div>
-      ${lastStr ? `<span class="rpt-cust-list-date">${escapeHtml(lastStr)}</span>` : ''}
-    </div>`;
-  }).join('');
+  resultEl.innerHTML = `
+    <div class="rpt-cust-table-wrap">
+      <table class="reports-table rpt-cust-table">
+        <thead>
+          <tr>
+            <th>Customer</th>
+            <th>Phone</th>
+            <th class="rpt-cell-center">Sales</th>
+            <th class="rpt-col-amount">Total Billed</th>
+            <th class="rpt-col-amount">Avg Bill</th>
+            <th>Last Sale</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${customers.map(c => {
+            const lastStr = c.lastSaleAt?.toDate
+              ? new Date(c.lastSaleAt.toDate()).toLocaleDateString(LOCALE, { dateStyle: 'short' })
+              : '—';
+            const count = Number(c.salesCount || 0);
+            const billed = Number(c.totalBilled || 0);
+            const avg = count > 0 ? billed / count : 0;
+            return `<tr class="rpt-cust-row" data-cust-id="${escapeHtml(c.id)}"
+                        role="button" tabindex="0" aria-label="View ${escapeHtml(c.name || c.phone || c.id)}">
+              <td class="rpt-cust-cell-name">${escapeHtml(c.name || '—')}</td>
+              <td class="rpt-dim">${escapeHtml(c.phone || '—')}</td>
+              <td class="rpt-cell-center"><strong>${escapeHtml(String(count))}</strong></td>
+              <td class="rpt-amount-cell">${escapeHtml(_fmt(billed))}</td>
+              <td class="rpt-amount-cell rpt-dim">${escapeHtml(_fmt(avg))}</td>
+              <td class="rpt-dim">${escapeHtml(lastStr)}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
 
-  // Attach delegated listener once
-  resultEl.addEventListener('click', e => {
-    const row = e.target.closest('[data-phone]');
-    if (row) window.location.hash = '#/reports/customers/' + encodeURIComponent(row.dataset.phone);
-  });
-  resultEl.addEventListener('keydown', e => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      const row = e.target.closest('[data-phone]');
-      if (row) window.location.hash = '#/reports/customers/' + encodeURIComponent(row.dataset.phone);
-    }
-  });
+  if (!resultEl.dataset.bound) {
+    resultEl.dataset.bound = '1';
+    resultEl.addEventListener('click', e => {
+      const row = e.target.closest('[data-cust-id]');
+      if (!row) return;
+      const cust = _allCustomers.find(x => x.id === row.dataset.custId);
+      if (cust) _openCustomerSlideOver(cust);
+    });
+    resultEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        const row = e.target.closest('[data-cust-id]');
+        if (!row) return;
+        e.preventDefault();
+        const cust = _allCustomers.find(x => x.id === row.dataset.custId);
+        if (cust) _openCustomerSlideOver(cust);
+      }
+    });
+  }
 }
 
-async function _openCustomer(phone, listEl, container) {
-  _custPhone  = phone;
-  _custBills  = [];
-  _custLastDoc = null;
-  const cust  = _allCustomers.find(c => (c.phone || c.id) === phone) || { phone };
-  const resultEl = container.querySelector('#rpt-cust-result');
-  if (!resultEl) return;
+async function _openCustomerSlideOver(cust) {
+  const overlay = document.getElementById('rpt-detail-overlay');
+  const panel = document.getElementById('rpt-detail-panel');
+  if (!overlay || !panel) return;
+
+  if (overlay.parentElement !== document.body) document.body.appendChild(overlay);
+  overlay.classList.remove('rpt-panel-open');
+  overlay.style.display = 'flex';
+  requestAnimationFrame(() => requestAnimationFrame(() => overlay.classList.add('rpt-panel-open')));
+
+  if (_escKeyHandler) document.removeEventListener('keydown', _escKeyHandler);
+  _escKeyHandler = (e) => { if (e.key === 'Escape') _closeDetail(); };
+  document.addEventListener('keydown', _escKeyHandler);
 
   const lastStr = cust.lastSaleAt?.toDate
     ? new Date(cust.lastSaleAt.toDate()).toLocaleDateString(LOCALE, { dateStyle: 'short' })
     : '—';
+  const count = Number(cust.salesCount || 0);
+  const billed = Number(cust.totalBilled || 0);
+  const avg = count > 0 ? billed / count : 0;
 
-  resultEl.innerHTML = `
-    <button id="rpt-cust-back" class="btn btn-ghost btn-sm" style="margin-bottom:8px;">&#x2190; All customers</button>
-    <div class="rpt-cust-card">
-      <div class="rpt-cust-card-header">
-        <span class="rpt-cust-avatar">&#x1F464;</span>
-        <div class="rpt-cust-info">
-          <div class="rpt-cust-name">${escapeHtml(cust.name || '—')}</div>
-          <div class="rpt-cust-phone-display">${escapeHtml(phone)}</div>
-        </div>
+  panel.innerHTML = `
+    <div class="rpt-panel-header">
+      <div class="rpt-panel-title-wrap">
+        <div class="rpt-panel-sale-id">${escapeHtml(cust.name || 'Customer')}</div>
+        <div class="rpt-panel-date">${escapeHtml(cust.phone || 'No phone')}</div>
       </div>
-      <div class="rpt-cust-stats" id="rpt-cust-stats">
-        <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Bills</span><strong id="rpt-cust-stat-count">…</strong></div>
-        <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Total Spend</span><strong id="rpt-cust-stat-total">…</strong></div>
-        <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Last Sale</span><strong>${escapeHtml(lastStr)}</strong></div>
-      </div>
+      <button class="rpt-close-x" id="rpt-close-x" aria-label="Close">&#x2715;</button>
     </div>
-    <div class="rpt-cust-bills-header">Past Bills</div>
-    <div id="rpt-cust-bills-list" class="rpt-cust-bills-list">
-      <div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading...</div>
-    </div>
-    <div id="rpt-cust-bills-pagination" style="display:none">
-      <button id="rpt-cust-load-more" class="btn btn-ghost">Load more</button>
-    </div>`;
 
-  resultEl.querySelector('#rpt-cust-back').addEventListener('click', () => {
-    _custPhone = null; _custBills = []; _custLastDoc = null;
-    window.location.hash = '#/reports/customers';
+    <div class="rpt-cust-stats" style="margin-bottom:14px;">
+      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Sales</span><strong id="rpt-so-sales">${escapeHtml(String(count))}</strong></div>
+      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Total Billed</span><strong id="rpt-so-billed">${escapeHtml(_fmt(billed))}</strong></div>
+      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Avg Bill</span><strong id="rpt-so-avg">${escapeHtml(_fmt(avg))}</strong></div>
+      <div class="rpt-cust-stat"><span class="rpt-cust-stat-label">Last Sale</span><strong>${escapeHtml(lastStr)}</strong></div>
+    </div>
+
+    ${(cust.email || cust.gstin || cust.note) ? `
+      <div class="rpt-cust-meta-box">
+        ${cust.email ? `<div><span class="rpt-dim">Email:</span> ${escapeHtml(cust.email)}</div>` : ''}
+        ${cust.gstin ? `<div><span class="rpt-dim">GSTIN:</span> ${escapeHtml(cust.gstin)}</div>` : ''}
+        ${cust.note ? `<div><span class="rpt-dim">Note:</span> ${escapeHtml(cust.note)}</div>` : ''}
+      </div>
+    ` : ''}
+
+    <div class="rpt-detail-actions" style="margin:12px 0 16px;">
+      <button type="button" id="rpt-cust-edit-route-btn" class="btn btn-primary btn-sm" style="width:100%;">
+        Edit Customer Info &#x2192;
+      </button>
+    </div>
+
+    <div class="rpt-cust-bills-header">Recent Bills (Read-Only)</div>
+    <div id="rpt-so-bills-list" class="rpt-cust-bills-list">
+      <div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading bills...</div>
+    </div>
+  `;
+
+  panel.querySelector('#rpt-close-x')?.addEventListener('click', _closeDetail);
+  panel.querySelector('#rpt-cust-edit-route-btn')?.addEventListener('click', () => {
+    _closeDetail();
+    window.location.hash = `#/customers/${encodeURIComponent(cust.id)}`;
   });
 
-  await _loadCustomerBills(phone, true, resultEl);
-  // If name unknown, pull from first bill's customer_name
-  if (!cust.name && _custBills.length > 0) {
-    const billName = _custBills[0].data().customer_name;
-    if (billName) {
-      const nameEl = resultEl.querySelector('.rpt-cust-name');
-      if (nameEl) nameEl.textContent = billName;
-    }
-  }
-}
-
-async function _loadCustomerBills(phone, reset, resultEl) {
-  if (_custLoading) return;
-  _custLoading = true;
-  if (reset) { _custBills = []; _custLastDoc = null; }
-
-  const listEl  = resultEl.querySelector('#rpt-cust-bills-list');
-  const paginEl = resultEl.querySelector('#rpt-cust-bills-pagination');
-
-  const salesColl   = collection(db, 'shops', SHOP_ID, 'sales');
-  // No composite index needed: filter by customer_phone only, sort client-side
-  const constraints = [
-    where('customer_phone', '==', phone),
-    limit(100)
-  ];
-
+  const billsEl = panel.querySelector('#rpt-so-bills-list');
   try {
-    const snap   = await getDocs(query(salesColl, ...constraints));
-    const sorted = snap.docs.slice().sort((a, b) => {
-      const ta = a.data().timestamp?.seconds ?? 0;
-      const tb = b.data().timestamp?.seconds ?? 0;
-      return tb - ta;
-    });
-    _custBills   = reset ? sorted : [..._custBills, ...sorted];
-    _custLastDoc = null; // pagination not needed — all loaded at once
-    const hasMore = false;
+    const bills = await getCustomerBills(cust);
+    _custBills = bills;
+    if (!billsEl) return;
 
-    // Update stats from loaded bills
-    const countEl = resultEl.querySelector('#rpt-cust-stat-count');
-    const totalEl = resultEl.querySelector('#rpt-cust-stat-total');
-    if (countEl || totalEl) {
-      const totalSpend = _custBills.reduce((s, d) => s + (d.data().total || 0), 0);
-      if (countEl) countEl.textContent = hasMore ? _custBills.length + '+' : String(_custBills.length);
-      if (totalEl) totalEl.textContent = _fmt(totalSpend) + (hasMore ? '+' : '');
+    // Fallback stats & lazy persist if legacy customer doc didn't have counters yet
+    if (!count && bills.length > 0) {
+      const sum = bills.reduce((s, d) => s + Number(d.data().total || 0), 0);
+      const sEl = panel.querySelector('#rpt-so-sales');
+      const bEl = panel.querySelector('#rpt-so-billed');
+      const aEl = panel.querySelector('#rpt-so-avg');
+      if (sEl) sEl.textContent = String(bills.length);
+      if (bEl) bEl.textContent = _fmt(sum);
+      if (aEl) aEl.textContent = _fmt(sum / bills.length);
+      syncCustomerStatsFromBills(cust, bills).then(synced => {
+        if (!synced) return;
+        const container = document.getElementById('app-content');
+        if (container) {
+          _renderCustomerSummary(container);
+          const q = container.querySelector('#rpt-cust-phone')?.value.trim() || '';
+          const resultEl = container.querySelector('#rpt-cust-result');
+          if (resultEl) _renderCustomerList(_filterCustomers(q), resultEl, container);
+        }
+      }).catch(err => console.warn('[Reports] Lazy stats sync failed:', err));
     }
 
-    const rows = _custBills.map(d => {
-      const data    = d.data();
+    if (bills.length === 0) {
+      billsEl.innerHTML = '<p class="rpt-cust-empty">No bills found.</p>';
+      return;
+    }
+
+    billsEl.innerHTML = bills.map(d => {
+      const data = d.data();
       const dateStr = data.timestamp?.toDate
         ? new Date(data.timestamp.toDate()).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })
         : '—';
@@ -727,33 +814,22 @@ async function _loadCustomerBills(phone, reset, resultEl) {
       </div>`;
     }).join('');
 
-    if (listEl) {
-      listEl.innerHTML = rows || '<p class="rpt-cust-empty">No bills found.</p>';
-      if (reset) {
-        listEl.addEventListener('click', e => {
-          const row = e.target.closest('[data-doc-id]');
-          if (row) _openCustBillDetail(row.dataset.docId);
-        });
-        listEl.addEventListener('keydown', e => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            const row = e.target.closest('[data-doc-id]');
-            if (row) _openCustBillDetail(row.dataset.docId);
-          }
-        });
+    billsEl.addEventListener('click', e => {
+      const row = e.target.closest('[data-doc-id]');
+      if (row) _openCustBillDetail(row.dataset.docId);
+    });
+    billsEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        const row = e.target.closest('[data-doc-id]');
+        if (row) {
+          e.preventDefault();
+          _openCustBillDetail(row.dataset.docId);
+        }
       }
-    }
-    if (paginEl) {
-      paginEl.style.display = hasMore ? 'block' : 'none';
-      if (hasMore) {
-        const moreBtn = paginEl.querySelector('#rpt-cust-load-more');
-        if (moreBtn) moreBtn.onclick = () => _loadCustomerBills(phone, false, resultEl);
-      }
-    }
+    });
   } catch (err) {
     console.error('Customer bills load failed', err);
-    if (listEl) listEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Error loading bills.</p>';
-  } finally {
-    _custLoading = false;
+    if (billsEl) billsEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Error loading bills.</p>';
   }
 }
 
@@ -829,16 +905,16 @@ function _renderDetailPanel(data, docId) {
 
   const canCustHistory = can(_rbac, 'customers.view');
   const customerSection = (data.customer_name || data.customer_phone) ? (() => {
-    const canLink = Boolean(data.customer_phone && canCustHistory);
+    const canLink = Boolean((data.customer_id || data.customer_phone) && canCustHistory);
     const link = canLink
-      ? ` href="#/reports/customers/${encodeURIComponent(data.customer_phone)}" id="rpt-detail-cust-link"`
+      ? ` href="${data.customer_id ? `#/customers/${encodeURIComponent(data.customer_id)}` : '#/customers'}" id="rpt-detail-cust-link"`
       : '';
     const tag  = canLink ? 'a' : 'div';
     return `<${tag} class="rpt-customer-row${canLink ? ' rpt-customer-row--link' : ''}"${link}>
       <span class="rpt-customer-icon">&#x1F464;</span>
       <span class="rpt-customer-name">${data.customer_name ? escapeHtml(data.customer_name) : ''}</span>
       ${data.customer_phone ? `<span class="rpt-customer-phone">${escapeHtml(data.customer_phone)}</span>` : ''}
-      ${canLink ? `<span class="rpt-customer-hist-hint">&#x2192; history</span>` : ''}
+      ${canLink ? `<span class="rpt-customer-hist-hint">&#x2192; profile</span>` : ''}
     </${tag}>`;
   })() : '';
 
@@ -910,6 +986,15 @@ function _renderDetailPanel(data, docId) {
     _closeDetail();
     window.location.hash = '#/receipt/' + encodeURIComponent(docId);
   });
+  const custLink = panel.querySelector('#rpt-detail-cust-link');
+  if (custLink) {
+    custLink.addEventListener('click', async e => {
+      e.preventDefault();
+      _closeDetail();
+      const targetId = data.customer_id || await resolveCustomerIdByPhone(data.customer_phone);
+      window.location.hash = targetId ? `#/customers/${encodeURIComponent(targetId)}` : '#/customers';
+    });
+  }
 }
 
 // ── Inventory fetch + picker ─────────────────────────────────────────────────
@@ -1105,6 +1190,14 @@ async function _saveEdit(originalData, docId, zone) {
       amendedTotal:  newTotal,
       ...(newSplit ? { payment_split: newSplit } : {}),
     });
+
+    if (newTotal !== (originalData.total || 0) && (originalData.customer_id || originalData.customer_phone)) {
+      adjustCustomerBilledTotal({
+        customerId: originalData.customer_id || null,
+        phone: originalData.customer_phone || null,
+        delta: newTotal - (originalData.total || 0)
+      }).catch(err => console.warn('[Reports] Customer billed total adjust failed', err));
+    }
 
     const idx = _allDocs.findIndex(d => d.id === docId);
     if (idx !== -1) {
@@ -1400,12 +1493,19 @@ export async function render(container, routeParam = null) {
         <button id="rpt-load-more" class="btn btn-ghost">Load more</button>
       </div>
 
-      <!-- Customers pane -->
+      <!-- Customers pane (read-only) -->
       <div id="rpt-customers-pane" class="rpt-customers-pane" style="display:none">
-        <div class="rpt-cust-search-wrap">
-          <input type="tel" id="rpt-cust-phone" class="rpt-cust-phone-input"
-                 placeholder="Enter phone number..." autocomplete="tel" inputmode="tel"
-                 aria-label="Customer phone number">
+        <div id="rpt-cust-summary" class="rpt-stats-bar" style="margin-bottom:12px;"></div>
+        <div class="rpt-cust-search-wrap" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input type="search" id="rpt-cust-phone" class="rpt-cust-phone-input" style="flex:1;min-width:200px;"
+                 placeholder="Search by name, phone, email, or GSTIN..." autocomplete="off"
+                 aria-label="Search customers in reports">
+          <select id="rpt-cust-sort" class="rpt-sort-select" aria-label="Sort customer report">
+            <option value="billed_desc">Highest Billed</option>
+            <option value="sales_desc">Most Sales</option>
+            <option value="recent">Most Recent</option>
+            <option value="name_asc">Name A–Z</option>
+          </select>
         </div>
         <div id="rpt-cust-result"></div>
       </div>
@@ -1606,10 +1706,17 @@ export async function render(container, routeParam = null) {
   });
 
   // Customer phone/name input — filter loaded customers client-side
-  container.querySelector('#rpt-cust-phone').addEventListener('input', e => {
+  container.querySelector('#rpt-cust-phone')?.addEventListener('input', e => {
     if (!_custListLoaded) return; // still loading
-    if (_custPhone) return;       // customer detail view open, don't re-render list
     const q = e.target.value.trim();
+    const resultEl = container.querySelector('#rpt-cust-result');
+    if (resultEl) _renderCustomerList(_filterCustomers(q), resultEl, container);
+  });
+
+  container.querySelector('#rpt-cust-sort')?.addEventListener('change', e => {
+    _custSort = e.target.value;
+    if (!_custListLoaded) return;
+    const q = container.querySelector('#rpt-cust-phone')?.value.trim() || '';
     const resultEl = container.querySelector('#rpt-cust-result');
     if (resultEl) _renderCustomerList(_filterCustomers(q), resultEl, container);
   });
@@ -1622,18 +1729,19 @@ export async function render(container, routeParam = null) {
     _switchTab('customers', container);
     // load list — _switchTab calls _loadAllCustomers
   } else if (routeParam && routeParam.startsWith('customers/') && canCust) {
-    const phone = decodeURIComponent(routeParam.slice('customers/'.length));
+    const key = decodeURIComponent(routeParam.slice('customers/'.length));
     _switchTab('customers', container);
-    const inp = container.querySelector('#rpt-cust-phone');
-    if (inp) { inp.value = phone; }
-    // Load all customers then open the specific one
     const resultEl = container.querySelector('#rpt-cust-result');
     if (resultEl) resultEl.innerHTML = '<div class="rpt-cust-loading"><div class="rpt-spinner"></div> Loading...</div>';
     try {
-      const snap = await getDocs(collection(db, 'shops', SHOP_ID, 'customers'));
-      _allCustomers   = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      _allCustomers   = await listCustomers();
       _custListLoaded = true;
-      await _openCustomer(phone, resultEl, container);
+      _renderCustomerSummary(container);
+      _renderCustomerList(_filterCustomers(''), resultEl, container);
+      const match = _allCustomers.find(c =>
+        c.id === key || c.phone === key || (normalizePhoneDigits(key) && normalizePhoneDigits(c.phone) === normalizePhoneDigits(key))
+      );
+      if (match) _openCustomerSlideOver(match);
     } catch (err) {
       console.error('Deep-link customer load failed', err);
       if (resultEl) resultEl.innerHTML = '<p class="rpt-cust-empty rpt-cust-error">Failed to load customer.</p>';
