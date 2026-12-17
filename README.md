@@ -11,7 +11,7 @@ Vikretha (Telugu for "seller/merchant") is a progressive web app that gives inde
 - **Billing & Sales** — Record sales with multiple items, quantities, optional discount, and payment mode (Cash / UPI / Card / Split) in seconds
 - **Canvas Receipts** — Generates a receipt image in the browser; share instantly via WhatsApp or download as PNG
 - **Dashboard** — Live summary cards (today / week / month revenue + sale count) and a 7-day bar chart
-- **Sales History & Reports** — Paginated sales list with advanced filters (date/time range, payment mode, amount range, sort order), active filter chips, per-filter stats, and full Excel export
+- **Sales History & Reports** — Paginated sales, customers, and batches reports with purchase cost, sold price, profit tracking, advanced filters (date/time range, payment mode, batch, cost/sold/profit ranges, sort order), active filter chips, calculation `(i)` tooltips, and Excel export
 - **Customers Tab** — Browse all customers by phone number and drill into their individual bill history
 - **Inventory Management** — Track stock levels with low-stock badges and alerts; full CRUD
 - **Excel Export** — Export filtered sales data for any date range as an `.xlsx` file (client-side, no server)
@@ -204,7 +204,7 @@ All changes are saved to Firestore and take effect immediately for all signed-in
 | **Billing** | Add items from inventory to a sale, set quantities, apply an optional discount, and select payment mode (Cash / UPI / Card / Split). Sale IDs are sequential (`YYYYMMDD-0001`) and safe for offline use. Indian phone numbers are normalised to `+91XXXXXXXXXX` automatically. |
 | **Receipt** | After confirming a sale, view the receipt as a PNG image rendered by the browser's Canvas 2D API — no server, no library. Share via Web Share API (native on Android/iOS) or WhatsApp fallback. |
 | **Dashboard** | Live summary cards for today / this week / this month. A 7-day sales bar chart built with CSS flexbox. |
-| **Reports** | Paginated sales history with a collapsible filter panel — filter by date/time range, payment mode, amount range, and sort order. Active filters shown as dismissible chips with per-result stats. Click any row to open a detail panel (full-screen drawer on desktop). |
+| **Reports** | Paginated sales, customers, and batches reports with collapsible filter panels — filter sales by date/time, payment mode, batch, sold price, purchase cost, profit, and sort order; filter batches by status, date, sold cost, sold price, profit, and sort order. Includes purchase cost, sold price, profit metrics, and `(i)` info popovers explaining every calculation. |
 | **Customers** | Separate tab inside Reports listing all customers (name + phone). Tap a customer to see their complete bill history. |
 | **Inventory** | Manage product catalogue: name, price, unit, stock quantity, and low-stock threshold. Low-stock items are flagged with a badge. Searchable, sortable list. |
 | **Export** | Export filtered sales for a chosen date range to `.xlsx` using SheetJS (lazy-loaded from CDN — 0 KB until first use). |

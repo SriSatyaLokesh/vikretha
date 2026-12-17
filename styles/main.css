@@ -1373,6 +1373,111 @@ button.sync-badge:disabled { cursor: default; opacity: 0.6; }
 
 .rpt-stats-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 0; }
 
+/* Calculation info button & floating popover */
+.rpt-calc-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rpt-stat-chip--calc {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md, 10px);
+}
+.rpt-stat-chip--calc .rpt-calc-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.rpt-stat-chip--calc strong {
+  font-size: 0.9rem;
+}
+.rpt-stat-cost strong   { color: var(--text-primary); }
+.rpt-stat-profit strong { color: var(--success); }
+.rpt-stat-loss strong   { color: var(--danger); }
+
+.rpt-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--text-muted);
+  font-size: 0.62rem;
+  font-weight: 700;
+  font-style: italic;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.rpt-info-btn:hover,
+.rpt-info-btn[aria-expanded="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.rpt-info-popover {
+  position: fixed;
+  z-index: 1200;
+  width: min(280px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  display: none;
+}
+.rpt-info-popover--open {
+  display: block;
+}
+.rpt-info-popover-title {
+  font-weight: 700;
+  font-size: 0.82rem;
+  margin-bottom: 4px;
+  color: var(--text-primary);
+}
+.rpt-info-popover-desc {
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.rpt-info-popover-formula {
+  font-size: 0.75rem;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Batch & Profit filter extras */
+.rpt-chip--batch  { border-color:#0ea5e9; background:#f0f9ff; color:#0369a1; }
+.rpt-chip--batch:hover  { background:#0ea5e9; color:#fff; border-color:#0ea5e9; }
+.rpt-chip--profit { border-color:#16a34a; background:#f0fdf4; color:#15803d; }
+.rpt-chip--profit:hover { background:#16a34a; color:#fff; border-color:#16a34a; }
+.rpt-chip--status { border-color:#6366f1; background:#eef2ff; color:#4338ca; }
+.rpt-chip--status:hover { background:#6366f1; color:#fff; border-color:#6366f1; }
+
+.rpt-batches-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
 @media(max-width:767px) {
   .rpt-toolbar { flex-wrap:nowrap; }
   .rpt-filter-row--controls { flex-wrap:wrap; }
