@@ -16,16 +16,20 @@ import { computeWAC, calculateUnitMargin, isBarcodeDuplicate, applyGst, computeB
 import { getCurrentRBAC, can } from '../lib/rbac.js';
 
 // ── Module State ──────────────────────────────────────────────
-let _items        = [];
-let _batches      = [];
-let _sortMode     = 'name';
-let _search       = '';
-let _unsub        = null;
-let _unsubBatches = null;
-let _typeFilter   = '';
-let _brandFilter = '';
-let _gstConfig    = { purchaseGstPct: 5, sellingGstPct: 5 };
-let _rbac         = null;
+let _items           = [];
+let _batches         = [];
+let _sortMode        = 'name';
+let _search          = '';
+let _unsub           = null;
+let _unsubBatches    = null;
+let _docFilterClick  = null;
+let _batchFilter     = new Set();
+let _typeFilter      = new Set();
+let _brandFilter     = new Set();
+let _priceMin        = '';
+let _priceMax        = '';
+let _gstConfig       = { purchaseGstPct: 5, sellingGstPct: 5 };
+let _rbac            = null;
 
 // ── XSS Safety ────────────────────────────────────────────────
 function escapeHtml(s) {
@@ -42,16 +46,208 @@ const isLow = it => {
   return it.stock < (it.threshold ?? 5);
 };
 
+// ── Per-item Batch Breakdown Helpers (read-only) ──────────────
+function _getItemBatchBreakdown(item) {
+  const totalStock = (item.hasSizes && item.sizes)
+    ? Object.values(item.sizes).reduce((s, v) => s + Number(v?.stock ?? 0), 0)
+    : Number(item.stock ?? 0);
+
+  const rows = [];
+  for (const b of _batches) {
+    for (const entry of (b.items || [])) {
+      if (entry.item_id !== item.id) continue;
+      const qtyBought = Number(entry.qty_bought || 0);
+      const qtySold = Number(entry.qty_sold || 0);
+      const qtyRemaining = Number(
+        entry.qty_remaining != null ? entry.qty_remaining : (qtyBought - qtySold)
+      );
+      if (qtyRemaining <= 0) continue;
+      rows.push({
+        batchId: b.id,
+        label: b.label || b.batch_id || b.id,
+        date: b.date || '',
+        createdAt: b.created_at,
+        sizeKey: entry.size_key || null,
+        qtyBought,
+        qtySold,
+        qtyRemaining,
+        unitCost: Number(entry.unit_cost || 0)
+      });
+    }
+  }
+
+  // Sort oldest-first (FIFO order, matching billing deduction order)
+  rows.sort((a, b) => {
+    const d = String(a.date).localeCompare(String(b.date));
+    if (d !== 0) return d;
+    const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : (a.createdAt?.seconds ? a.createdAt.seconds * 1000 : 0);
+    const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : (b.createdAt?.seconds ? b.createdAt.seconds * 1000 : 0);
+    return ta - tb;
+  });
+
+  const batchTotal = rows.reduce((s, r) => s + r.qtyRemaining, 0);
+  const unbatchedQty = Math.max(0, totalStock - batchTotal);
+  return { rows, batchTotal, totalStock, unbatchedQty };
+}
+
+function _buildBatchBreakdownEl(item) {
+  const { rows, totalStock, unbatchedQty } = _getItemBatchBreakdown(item);
+  const canSeeCost = can(_rbac, 'cost_price.view');
+  const hasSizes = rows.some(r => r.sizeKey);
+
+  const wrap = document.createElement('div');
+  if (rows.length === 0) {
+    wrap.innerHTML = `<div style="font-size:0.8rem;color:var(--text-muted);padding:4px 0;">No active batch stock recorded for this item.${totalStock > 0 ? ` Total stock: <strong>${escapeHtml(String(totalStock))}</strong> (unbatched).` : ''}</div>`;
+    return wrap;
+  }
+
+  const rowsHtml = rows.map(r => `
+    <tr>
+      <td>
+        <div style="font-weight:500;">${escapeHtml(r.label)}</div>
+        ${r.date ? `<div style="font-size:0.72rem;color:var(--text-muted);">${escapeHtml(r.date)}</div>` : ''}
+      </td>
+      ${hasSizes ? `<td style="font-size:0.78rem;color:var(--text-secondary);">${escapeHtml(r.sizeKey || '—')}</td>` : ''}
+      <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums;">${r.qtyRemaining}</td>
+      <td style="text-align:right;font-size:0.78rem;color:var(--text-muted);font-variant-numeric:tabular-nums;">${r.qtyBought} / ${r.qtySold}</td>
+      ${canSeeCost ? `<td style="text-align:right;font-variant-numeric:tabular-nums;">${CURRENCY}${r.unitCost.toFixed(2)}</td>` : ''}
+    </tr>
+  `).join('');
+
+  const unbatchedHtml = unbatchedQty > 0 ? `
+    <tr style="color:var(--text-muted);">
+      <td>Unbatched / Opening stock</td>
+      ${hasSizes ? `<td>—</td>` : ''}
+      <td style="text-align:right;font-weight:600;font-variant-numeric:tabular-nums;">${unbatchedQty}</td>
+      <td style="text-align:right;">—</td>
+      ${canSeeCost ? `<td style="text-align:right;">—</td>` : ''}
+    </tr>
+  ` : '';
+
+  wrap.innerHTML = `
+    <div style="overflow-x:auto;">
+      <table class="inv-table" style="font-size:0.8rem;width:100%;">
+        <thead>
+          <tr>
+            <th style="text-align:left;">Batch</th>
+            ${hasSizes ? `<th style="text-align:left;">Size</th>` : ''}
+            <th style="text-align:right;">Remaining</th>
+            <th style="text-align:right;">Bought / Sold</th>
+            ${canSeeCost ? `<th style="text-align:right;">Unit Cost</th>` : ''}
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+          ${unbatchedHtml}
+        </tbody>
+      </table>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:12px;margin-top:8px;font-size:0.78rem;color:var(--text-secondary);">
+      <span>Total Stock: <strong style="color:var(--text-primary);">${escapeHtml(String(totalStock))} ${escapeHtml(item.unit ?? '')}</strong></span>
+    </div>
+  `;
+  return wrap;
+}
+
+function _showItemBatchBreakdownModal(item) {
+  const { sheet, close: _close } = createModalShell({
+    title: `Stock by Batch — ${item.name}`,
+    size: 'md',
+    confirmOnDiscard: false
+  });
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  body.appendChild(_buildBatchBreakdownEl(item));
+
+  const footer = document.createElement('div');
+  footer.className = 'modal-footer';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-secondary';
+  closeBtn.textContent = 'Close';
+  closeBtn.addEventListener('click', () => _close(true));
+  footer.appendChild(closeBtn);
+
+  sheet.appendChild(body);
+  sheet.appendChild(footer);
+}
+
+function _syncMultiSelect(container, { btnId, menuId, defaultLabel, pluralLabel, options, selectedSet }) {
+  const btn  = container.querySelector(`#${btnId}`);
+  const menu = container.querySelector(`#${menuId}`);
+  if (!btn || !menu) return;
+
+  const validVals = new Set(options.map(o => o.value));
+  for (const v of [...selectedSet]) {
+    if (!validVals.has(v)) selectedSet.delete(v);
+  }
+
+  const xBtn = btn.parentElement?.querySelector('.inv-filter-x');
+  if (selectedSet.size === 0) {
+    btn.textContent = defaultLabel;
+    btn.classList.remove('has-value');
+    if (xBtn) xBtn.style.display = 'none';
+  } else if (selectedSet.size === 1) {
+    const onlyVal = [...selectedSet][0];
+    const opt = options.find(o => o.value === onlyVal);
+    btn.textContent = opt ? opt.label : onlyVal;
+    btn.classList.add('has-value');
+    if (xBtn) xBtn.style.display = 'inline-flex';
+  } else {
+    btn.textContent = `${pluralLabel} (${selectedSet.size})`;
+    btn.classList.add('has-value');
+    if (xBtn) xBtn.style.display = 'inline-flex';
+  }
+
+  // Preserve focus inside menu across re-renders (e.g. toggling checkboxes with Space)
+  const activeEl = document.activeElement;
+  let focusVal = null;
+  let focusClear = false;
+  if (activeEl && menu.contains(activeEl)) {
+    if (activeEl.matches('input[type="checkbox"]')) focusVal = activeEl.value;
+    else if (activeEl.matches('.inv-multi-clear')) focusClear = true;
+  }
+
+  const clearHtml = selectedSet.size > 0
+    ? `<button type="button" class="inv-multi-clear" data-clear-menu="${escapeHtml(menuId)}">Clear (${selectedSet.size})</button>`
+    : '';
+  const optsHtml = options.length === 0
+    ? `<div style="padding:6px 8px;font-size:0.78rem;color:var(--text-muted);">No options</div>`
+    : options.map(o => `
+        <label class="inv-multi-opt">
+          <input type="checkbox" value="${escapeHtml(o.value)}" data-filter-menu="${escapeHtml(menuId)}"${selectedSet.has(o.value) ? ' checked' : ''} />
+          <span>${escapeHtml(o.label)}</span>
+        </label>
+      `).join('');
+  menu.innerHTML = clearHtml + optsHtml;
+
+  if (focusVal !== null) {
+    const target = [...menu.querySelectorAll('input[type="checkbox"]')].find(el => el.value === focusVal);
+    if (target) target.focus();
+  } else if (focusClear) {
+    const clearEl = menu.querySelector('.inv-multi-clear');
+    if (clearEl) clearEl.focus();
+    else btn.focus();
+  }
+}
+
 // ── Entry Point ───────────────────────────────────────────────
 export async function render(container) {
   _unsub?.();
   _unsubBatches?.();
+  if (_docFilterClick) {
+    document.removeEventListener('click', _docFilterClick);
+    _docFilterClick = null;
+  }
   _items        = [];
   _batches      = [];
   _sortMode     = 'name';
   _search       = '';
-  _typeFilter   = '';
-  _brandFilter = '';
+  _batchFilter  = new Set();
+  _typeFilter   = new Set();
+  _brandFilter  = new Set();
+  _priceMin     = '';
+  _priceMax     = '';
   _rbac         = await getCurrentRBAC();
 
   const canEdit    = can(_rbac, 'inventory.edit');
@@ -77,13 +273,31 @@ export async function render(container) {
         ${canBatches ? '<button id="inv-new-batch-btn" class="btn btn-secondary btn-sm">📦 + New Batch</button>' : ''}
         ${canEdit ? '<button id="inv-add-fab" class="btn btn-primary btn-sm">+ Add Item</button>' : ''}
       </div>
-      <div id="inv-filter-row" class="billing-filter-row" style="margin-bottom:12px;">
-        <select id="inv-type-filter" class="billing-filter-select" aria-label="Filter by type">
-          <option value="">All Types</option>
-        </select>
-        <select id="inv-brand-filter" class="billing-filter-select" aria-label="Filter by brand">
-          <option value="">All Brands</option>
-        </select>
+      <div id="inv-filter-row" class="billing-filter-row" style="margin-bottom:12px;align-items:center;">
+        ${canBatches ? `
+          <div class="inv-multi-wrap">
+            <button type="button" id="inv-batch-filter-btn" class="billing-filter-select inv-multi-trigger" data-toggle-menu="inv-batch-filter-menu" aria-haspopup="true" aria-expanded="false" aria-label="Filter by batch">All Batches</button>
+            <button type="button" class="inv-filter-x" data-clear-menu="inv-batch-filter-menu" aria-label="Clear batch filter" title="Clear batch filter" style="display:none;">×</button>
+            <div id="inv-batch-filter-menu" class="inv-multi-menu" style="display:none;"></div>
+          </div>
+        ` : ''}
+        <div class="inv-multi-wrap">
+          <button type="button" id="inv-type-filter-btn" class="billing-filter-select inv-multi-trigger" data-toggle-menu="inv-type-filter-menu" aria-haspopup="true" aria-expanded="false" aria-label="Filter by type">All Types</button>
+          <button type="button" class="inv-filter-x" data-clear-menu="inv-type-filter-menu" aria-label="Clear type filter" title="Clear type filter" style="display:none;">×</button>
+          <div id="inv-type-filter-menu" class="inv-multi-menu" style="display:none;"></div>
+        </div>
+        <div class="inv-multi-wrap">
+          <button type="button" id="inv-brand-filter-btn" class="billing-filter-select inv-multi-trigger" data-toggle-menu="inv-brand-filter-menu" aria-haspopup="true" aria-expanded="false" aria-label="Filter by brand">All Brands</button>
+          <button type="button" class="inv-filter-x" data-clear-menu="inv-brand-filter-menu" aria-label="Clear brand filter" title="Clear brand filter" style="display:none;">×</button>
+          <div id="inv-brand-filter-menu" class="inv-multi-menu" style="display:none;"></div>
+        </div>
+        <div id="inv-price-filter-wrap" class="inv-price-filter">
+          <input id="inv-price-min" type="number" inputmode="decimal" min="0" step="0.01" class="inv-price-input" placeholder="Min ${escapeHtml(CURRENCY)}0" aria-label="Minimum price" />
+          <span class="inv-price-sep">–</span>
+          <input id="inv-price-max" type="number" inputmode="decimal" min="0" step="0.01" class="inv-price-input" placeholder="Max ${escapeHtml(CURRENCY)}0" aria-label="Maximum price" />
+          <button type="button" id="inv-price-clear" class="inv-filter-x" aria-label="Clear price filter" title="Clear price filter" style="display:none;">×</button>
+        </div>
+        <button type="button" id="inv-clear-filters" class="btn btn-ghost btn-sm" style="height:38px;white-space:nowrap;" disabled>Reset</button>
       </div>
       <div class="inv-table-wrap">
         <table class="inv-table">
@@ -127,16 +341,182 @@ export async function render(container) {
   const newBatchBtn = container.querySelector('#inv-new-batch-btn');
   if (newBatchBtn) newBatchBtn.addEventListener('click', () => _showNewBatchModal());
 
-  const typeFilterEl   = container.querySelector('#inv-type-filter');
-  const brandFilterEl = container.querySelector('#inv-brand-filter');
-  typeFilterEl.addEventListener('change', () => { _typeFilter = typeFilterEl.value; _renderList(container); });
-  brandFilterEl.addEventListener('change', () => { _brandFilter = brandFilterEl.value; _renderList(container); });
+  const filterRowEl   = container.querySelector('#inv-filter-row');
+  const priceMinEl    = container.querySelector('#inv-price-min');
+  const priceMaxEl    = container.querySelector('#inv-price-max');
+  const priceClearEl  = container.querySelector('#inv-price-clear');
+  const priceWrapEl   = container.querySelector('#inv-price-filter-wrap');
+  const clearAllBtn   = container.querySelector('#inv-clear-filters');
+
+  const menuSetMap = {
+    'inv-batch-filter-menu': _batchFilter,
+    'inv-type-filter-menu':  _typeFilter,
+    'inv-brand-filter-menu': _brandFilter
+  };
+
+  const closeAllMenus = (exceptId = null) => {
+    filterRowEl.querySelectorAll('.inv-multi-menu').forEach(m => {
+      if (m.id !== exceptId) {
+        m.style.display = 'none';
+        const trig = filterRowEl.querySelector(`[data-toggle-menu="${m.id}"]`);
+        if (trig) trig.setAttribute('aria-expanded', 'false');
+      }
+    });
+  };
+
+  const openMenu = (menuId, focusFirst = false) => {
+    const menu = container.querySelector(`#${menuId}`);
+    const trig = filterRowEl.querySelector(`[data-toggle-menu="${menuId}"]`);
+    if (!menu || !trig) return;
+    closeAllMenus(menuId);
+    menu.style.display = 'block';
+    trig.setAttribute('aria-expanded', 'true');
+    if (focusFirst) {
+      const first = menu.querySelector('input[type="checkbox"], .inv-multi-clear');
+      if (first) first.focus();
+    }
+  };
+
+  filterRowEl.addEventListener('click', e => {
+    const toggleBtn = e.target.closest('[data-toggle-menu]');
+    if (toggleBtn) {
+      e.stopPropagation();
+      const targetId = toggleBtn.dataset.toggleMenu;
+      const menu = container.querySelector(`#${targetId}`);
+      if (!menu) return;
+      if (menu.style.display === 'none') openMenu(targetId);
+      else closeAllMenus();
+      return;
+    }
+    const clearBtn = e.target.closest('[data-clear-menu]');
+    if (clearBtn) {
+      e.stopPropagation();
+      const menuId = clearBtn.dataset.clearMenu;
+      const targetSet = menuSetMap[menuId];
+      if (targetSet) {
+        targetSet.clear();
+        _renderList(container);
+        const trig = filterRowEl.querySelector(`[data-toggle-menu="${menuId}"]`);
+        if (trig) trig.focus();
+      }
+    }
+  });
+
+  filterRowEl.addEventListener('keydown', e => {
+    const trig = e.target.closest('.inv-multi-trigger');
+    if (trig) {
+      const menuId = trig.dataset.toggleMenu;
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openMenu(menuId, true);
+      } else if (e.key === 'Escape') {
+        closeAllMenus();
+      }
+      return;
+    }
+
+    const menu = e.target.closest('.inv-multi-menu');
+    if (menu) {
+      const items = [...menu.querySelectorAll('.inv-multi-clear, input[type="checkbox"]')];
+      const idx = items.indexOf(e.target);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const menuTrig = filterRowEl.querySelector(`[data-toggle-menu="${menu.id}"]`);
+        closeAllMenus();
+        if (menuTrig) menuTrig.focus();
+      } else if (e.key === 'ArrowDown' && items.length > 0) {
+        e.preventDefault();
+        items[(idx + 1) % items.length].focus();
+      } else if (e.key === 'ArrowUp' && items.length > 0) {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (e.key === 'Home' && items.length > 0) {
+        e.preventDefault();
+        items[0].focus();
+      } else if (e.key === 'End' && items.length > 0) {
+        e.preventDefault();
+        items[items.length - 1].focus();
+      } else if (e.key === 'Tab') {
+        closeAllMenus();
+      }
+    }
+  });
+
+  filterRowEl.addEventListener('change', e => {
+    const cb = e.target.closest('input[data-filter-menu]');
+    if (!cb) return;
+    const targetSet = menuSetMap[cb.dataset.filterMenu];
+    if (!targetSet) return;
+    if (cb.checked) targetSet.add(cb.value);
+    else targetSet.delete(cb.value);
+    _renderList(container);
+  });
+
+  _docFilterClick = e => {
+    if (!e.target.closest('#inv-filter-row .inv-multi-wrap')) closeAllMenus();
+  };
+  document.addEventListener('click', _docFilterClick);
+
+  const syncPriceInputs = () => {
+    _priceMin = priceMinEl.value.trim();
+    _priceMax = priceMaxEl.value.trim();
+    const hasPrice = _priceMin !== '' || _priceMax !== '';
+    priceMinEl.classList.toggle('has-value', _priceMin !== '');
+    priceMaxEl.classList.toggle('has-value', _priceMax !== '');
+    priceClearEl.style.display = hasPrice ? 'inline-flex' : 'none';
+    _renderList(container);
+  };
+  priceMinEl.addEventListener('input', syncPriceInputs);
+  priceMaxEl.addEventListener('input', syncPriceInputs);
+  priceClearEl.addEventListener('click', e => {
+    e.stopPropagation();
+    _priceMin = '';
+    _priceMax = '';
+    priceMinEl.value = '';
+    priceMaxEl.value = '';
+    priceMinEl.classList.remove('has-value');
+    priceMaxEl.classList.remove('has-value');
+    priceClearEl.style.display = 'none';
+    _renderList(container);
+    priceMinEl.focus();
+  });
+  clearAllBtn.addEventListener('click', () => {
+    _batchFilter.clear();
+    _typeFilter.clear();
+    _brandFilter.clear();
+    _priceMin = '';
+    _priceMax = '';
+    priceMinEl.value = '';
+    priceMaxEl.value = '';
+    priceMinEl.classList.remove('has-value');
+    priceMaxEl.classList.remove('has-value');
+    priceClearEl.style.display = 'none';
+    closeAllMenus();
+    _renderList(container);
+  });
+
+  if (canBatches) {
+    const attachPeekClick = id => {
+      const el = container.querySelector(id);
+      if (!el) return;
+      el.addEventListener('click', e => {
+        const peekBtn = e.target.closest('.inv-batch-peek-btn');
+        if (!peekBtn) return;
+        e.stopPropagation();
+        const item = _items.find(it => it.id === peekBtn.dataset.batchPeekId);
+        if (item) _showItemBatchBreakdownModal(item);
+      });
+    };
+    attachPeekClick('#inv-table-body');
+    attachPeekClick('#inv-mobile-list');
+  }
 
   if (canEdit) {
     const attachClick = id => {
       const el = container.querySelector(id);
       if (!el) return;
       el.addEventListener('click', e => {
+        if (e.target.closest('.inv-batch-peek-btn')) return;
         const row = e.target.closest('[data-item-id]');
         if (!row) return;
         const item = _items.find(it => it.id === row.dataset.itemId);
@@ -168,6 +548,7 @@ export async function render(container) {
             const tb = b.created_at?.toMillis ? b.created_at.toMillis() : (b.created_at?.seconds ? b.created_at.seconds * 1000 : 0);
             return tb - ta;
           });
+        _renderList(container);
       }
     );
   }
@@ -190,27 +571,71 @@ function _renderList(container) {
   const mobileList = container.querySelector('#inv-mobile-list');
   if (!tableBody || !mobileList) return;
 
-  const typeEl   = container.querySelector('#inv-type-filter');
-  const brandEl = container.querySelector('#inv-brand-filter');
-  if (typeEl) {
-    const types    = [...new Set(_items.map(it => it.type   || '').filter(Boolean))].sort();
-    const curType  = typeEl.value;
-    typeEl.innerHTML = '<option value="">All Types</option>' +
-      types.map(t => `<option value="${escapeHtml(t)}"${t === curType ? ' selected' : ''}>${escapeHtml(t)}</option>`).join('');
-    if (!types.includes(curType)) { typeEl.value = ''; _typeFilter = ''; }
+  const canBatches = can(_rbac, 'batches.manage');
+  if (canBatches) {
+    const batchOptions = _batches.map(b => ({
+      value: b.id,
+      label: b.label ? `${b.label} (${b.date || ''})` : `${b.batch_id || b.id} (${b.date || ''})`
+    }));
+    batchOptions.push({ value: '__unbatched__', label: 'Unbatched / Opening stock' });
+    _syncMultiSelect(container, {
+      btnId: 'inv-batch-filter-btn',
+      menuId: 'inv-batch-filter-menu',
+      defaultLabel: 'All Batches',
+      pluralLabel: 'Batches',
+      options: batchOptions,
+      selectedSet: _batchFilter
+    });
   }
-  if (brandEl) {
-    const brands  = [...new Set(_items.map(it => it.brand || '').filter(Boolean))].sort();
-    const curbrand = brandEl.value;
-    brandEl.innerHTML = '<option value="">All Brands</option>' +
-      brands.map(b => `<option value="${escapeHtml(b)}"${b === curbrand ? ' selected' : ''}>${escapeHtml(b)}</option>`).join('');
-    if (!brands.includes(curbrand)) { brandEl.value = ''; _brandFilter = ''; }
+
+  const types  = [...new Set(_items.map(it => it.type  || '').filter(Boolean))].sort();
+  const brands = [...new Set(_items.map(it => it.brand || '').filter(Boolean))].sort();
+  _syncMultiSelect(container, {
+    btnId: 'inv-type-filter-btn',
+    menuId: 'inv-type-filter-menu',
+    defaultLabel: 'All Types',
+    pluralLabel: 'Types',
+    options: types.map(t => ({ value: t, label: t })),
+    selectedSet: _typeFilter
+  });
+  _syncMultiSelect(container, {
+    btnId: 'inv-brand-filter-btn',
+    menuId: 'inv-brand-filter-menu',
+    defaultLabel: 'All Brands',
+    pluralLabel: 'Brands',
+    options: brands.map(b => ({ value: b, label: b })),
+    selectedSet: _brandFilter
+  });
+
+  const maxPrice = Math.ceil(_items.reduce((m, it) => Math.max(m, Number(it.price ?? 0)), 0));
+  const priceMaxEl = container.querySelector('#inv-price-max');
+  if (priceMaxEl) priceMaxEl.placeholder = `Max ${CURRENCY}${maxPrice}`;
+
+  const clearAllBtn = container.querySelector('#inv-clear-filters');
+  if (clearAllBtn) {
+    const hasAnyFilter = _batchFilter.size > 0 || _typeFilter.size > 0 || _brandFilter.size > 0 || _priceMin !== '' || _priceMax !== '';
+    clearAllBtn.disabled = !hasAnyFilter;
   }
 
   const q = _search.toLowerCase();
   let list = _items.filter(it => it.name.toLowerCase().includes(q) || (it.barcode && String(it.barcode).toLowerCase().includes(q)));
-  if (_typeFilter)   list = list.filter(it => (it.type   ?? '') === _typeFilter);
-  if (_brandFilter) list = list.filter(it => (it.brand ?? '') === _brandFilter);
+  if (_typeFilter.size > 0)  list = list.filter(it => _typeFilter.has(it.type ?? ''));
+  if (_brandFilter.size > 0) list = list.filter(it => _brandFilter.has(it.brand ?? ''));
+  if (canBatches && _batchFilter.size > 0) {
+    list = list.filter(it => {
+      const { rows, unbatchedQty } = _getItemBatchBreakdown(it);
+      if (_batchFilter.has('__unbatched__') && unbatchedQty > 0) return true;
+      return rows.some(r => _batchFilter.has(r.batchId));
+    });
+  }
+  const minVal = _priceMin !== '' ? parseFloat(_priceMin) : NaN;
+  const maxVal = _priceMax !== '' ? parseFloat(_priceMax) : NaN;
+  if (!Number.isNaN(minVal) && minVal >= 0) {
+    list = list.filter(it => Number(it.price ?? 0) >= minVal);
+  }
+  if (!Number.isNaN(maxVal) && maxVal >= 0) {
+    list = list.filter(it => Number(it.price ?? 0) <= maxVal);
+  }
 
   if (_sortMode === 'name') {
     list.sort((a, b) => a.name.localeCompare(b.name));
@@ -224,7 +649,9 @@ function _renderList(container) {
   }
 
   const emptyHtml = `<div class="empty-state" style="padding:48px 24px;"><div class="empty-state-icon">📦</div><h3>No inventory items yet</h3><p>Tap <strong>+ Add Item</strong> to get started.</p></div>`;
-  const noMatchHtml = `<div class="empty-state" style="padding:32px 24px;"><p>No items match "<strong>${escapeHtml(_search)}</strong>".</p></div>`;
+  const noMatchHtml = _search.trim()
+    ? `<div class="empty-state" style="padding:32px 24px;"><p>No items match "<strong>${escapeHtml(_search)}</strong>".</p></div>`
+    : `<div class="empty-state" style="padding:32px 24px;"><p>No items match the selected filters.</p></div>`;
 
   if (_items.length === 0) { tableBody.innerHTML = `<tr><td colspan="7">${emptyHtml}</td></tr>`; mobileList.innerHTML = emptyHtml; return; }
   if (list.length === 0)   { tableBody.innerHTML = `<tr><td colspan="7">${noMatchHtml}</td></tr>`; mobileList.innerHTML = noMatchHtml; return; }
@@ -261,11 +688,19 @@ function _renderList(container) {
     } else {
       stockDisplay = escapeHtml(String(item.stock ?? 0));
     }
+    let batchPeekBadge = '';
+    if (canBatches) {
+      const { rows } = _getItemBatchBreakdown(item);
+      if (rows.length > 0) {
+        const bCount = rows.length;
+        batchPeekBadge = `<button type="button" class="badge badge-blue inv-batch-peek-btn" data-batch-peek-id="${escapeHtml(item.id)}" title="View stock by batch" style="margin-left:6px;cursor:pointer;border:none;">📦 ${bCount} batch${bCount !== 1 ? 'es' : ''}</button>`;
+      }
+    }
     return `<tr data-item-id="${escapeHtml(item.id)}" style="${canEdit ? 'cursor:pointer;' : ''}">
       <td class="cell-name">${escapeHtml(item.name)}${lowBadge}${barcodeBadge}</td>
       <td>${escapeHtml(item.type   ?? '')}</td>
       <td>${escapeHtml(item.brand ?? '')}</td>
-      <td style="font-variant-numeric:tabular-nums;">${stockDisplay}${variantBadge}</td>
+      <td style="font-variant-numeric:tabular-nums;">${stockDisplay}${variantBadge}${batchPeekBadge}</td>
       <td style="font-variant-numeric:tabular-nums;">${fmtPrice(item.price)}${costDisplay}</td>
       <td>${escapeHtml(item.unit ?? '')}</td>
       <td class="cell-actions">${canEdit ? '<button class="btn btn-ghost btn-sm">Edit</button>' : ''}</td>
@@ -299,6 +734,14 @@ function _renderList(container) {
     } else {
       stockDisplay = `${escapeHtml(String(item.stock ?? 0))} ${escapeHtml(item.unit ?? '')}`;
     }
+    let batchPeekBadge = '';
+    if (canBatches) {
+      const { rows } = _getItemBatchBreakdown(item);
+      if (rows.length > 0) {
+        const bCount = rows.length;
+        batchPeekBadge = `<div style="margin-top:3px;"><button type="button" class="badge badge-blue inv-batch-peek-btn" data-batch-peek-id="${escapeHtml(item.id)}" style="cursor:pointer;border:none;">📦 ${bCount} batch${bCount !== 1 ? 'es' : ''}</button></div>`;
+      }
+    }
     return `<div class="inv-card" data-item-id="${escapeHtml(item.id)}">
       <div>
         <div class="inv-card-name">${escapeHtml(item.name)}</div>
@@ -310,6 +753,7 @@ function _renderList(container) {
       <div class="inv-card-right">
         <div class="inv-card-stock">${stockDisplay}</div>
         ${variantBadge}
+        ${batchPeekBadge}
         ${low ? '<div style="margin-top:3px;"><span class="badge badge-red">Low</span></div>' : ''}
       </div>
     </div>`;
@@ -1149,6 +1593,18 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   batchWrap.appendChild(batchLbl);
   batchWrap.appendChild(batchRow);
   if (canBatches) form.appendChild(batchWrap);
+
+  // 11c. Read-only Stock by Batch breakdown (Edit mode)
+  if (item && canBatches) {
+    const breakdownBox = document.createElement('div');
+    breakdownBox.style.cssText = 'margin-bottom:14px;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px;padding:10px 12px;';
+    const breakdownHdr = document.createElement('div');
+    breakdownHdr.style.cssText = 'font-size:0.8rem;font-weight:600;color:var(--text-primary);margin-bottom:8px;';
+    breakdownHdr.textContent = '📦 Stock by Batch';
+    breakdownBox.appendChild(breakdownHdr);
+    breakdownBox.appendChild(_buildBatchBreakdownEl(item));
+    form.appendChild(breakdownBox);
+  }
 
   // 12. Type (with datalist)
   const typeWrap = document.createElement('div');
