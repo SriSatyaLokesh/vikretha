@@ -11,9 +11,9 @@
 1. **Plug-and-Play Customer Repository (`lib/customers.js`):**
    - Centralized customer CRUD, phone/email/GSTIN validation, `upsertCustomerOnSale`, `adjustCustomerBilledTotal`, `getCustomerBills`, and `resolveCustomerIdByPhone`.
    - New customers use Firestore auto-generated unique IDs (`shops/{shopId}/customers/{customerId}`) with mutable `phone`, `name`, `email`, `gstin`, `note`, `salesCount`, and `totalBilled`.
-   - **Phone Index (`customer_phone_index/{phoneKey}`):** Single-doc lookup (`allow get` for `billing.create`/`customers.view`, `allow list: if false` in `firestore.rules`) so cashiers can upsert returning customers at checkout without duplicates while keeping the customer directory private.
+   - **Phone Index (`customer_phone_index/{phoneKey}`):** Single-doc lookup storing `{ customerId, name, updatedAt }` (`allow get` for `billing.create`/`customers.view`, `allow list: if false` in `firestore.rules`) so cashiers can auto-fill customer names and upsert returning customers at checkout without duplicates while keeping the customer directory private.
    - **Temporary Migration Helpers (marked `@deprecated` / `TODO(remove-future-release)`):**
-     - `ensureAllCustomersBackfilled(customers)` — One-time shop-wide backfill guarded by `shops/{SHOP_ID}/summary/customers_backfill` (`done: true`) so `sales` is scanned at most once across all users.
+     - `ensureAllCustomersBackfilled(customers)` — One-time shop-wide backfill guarded by `shops/{SHOP_ID}/summary/customers_backfill` (`done: true, version: 2`) so `sales` is scanned at most once across all users and `customer_phone_index` has `name` populated.
      - `syncCustomerStatsFromBills(cust, bills)` — Lazy per-customer fallback sync.
 
 2. **Navigation, Routing & Keyboard UX (`app.js`, `lib/rbac.js`, `styles/main.css`):**
@@ -31,6 +31,7 @@
 
 5. **Billing, Amendment & Receipt Integration (`modules/billing.js`, `modules/reports.js`, `modules/receipt.js`, `scripts/backfill-customers.js`):**
    - Checkout writes `customer_id` on `sales` and atomically increments `salesCount` & `totalBilled` on the customer doc.
+   - Billing phone input auto-fills, updates, or clears `#customer-name` when digits change (tracked via `dataset.autofilled` so manual name edits are preserved), and works for cashiers via `lookupCustomerByPhone`.
    - Sale amendment (`_saveEdit`) adjusts `totalBilled` via `adjustCustomerBilledTotal`.
    - Sale Detail and Receipt customer links route to `#/customers/<id>`.
 
@@ -38,7 +39,6 @@
 
 ## Verification Status
 - `node --check` passed on all modified/added JS files: `app.js`, `lib/rbac.js`, `lib/customers.js`, `modules/customers.js`, `modules/billing.js`, `modules/reports.js`, `modules/receipt.js`, `scripts/backfill-customers.js`.
-- **Pending Manual/Deployment Steps:**
-  1. Deploy updated `firestore.rules` (`npm run deploy-rules` or Firebase Console) so `customer_phone_index` rules are live.
-  2. Smoke-test `#/customers`, `#/customers/:id`, `#/reports/customers` slide-over, mobile "More" menu, and cashier checkout in the browser.
-  3. In a future release (when manually requested), remove `ensureAllCustomersBackfilled` (`TODO(remove-future-release)`).
+- Verified live by user: `firestore.rules` deployed, cashier phone auto-fill and name clearing/updating on digit edits confirmed working.
+- **Pending for Future Release:**
+  1. When manually requested, remove `ensureAllCustomersBackfilled` (`TODO(remove-future-release)`).

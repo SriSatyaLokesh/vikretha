@@ -16,7 +16,7 @@ import { toast } from '../lib/toast.js';
 import { createModalShell } from '../lib/modal.js';
 import { calculateSaleFinancials, findItemByBarcode, allocateSaleToBatches } from '../lib/costing.js';
 import { getCurrentRBAC, can } from '../lib/rbac.js';
-import { listCustomers, findCustomerByPhone, upsertCustomerOnSale } from '../lib/customers.js';
+import { listCustomers, findCustomerByPhone, lookupCustomerByPhone, upsertCustomerOnSale } from '../lib/customers.js';
 
 // ── Module State ──────────────────────────────────────────────
 let _rbac      = null;
@@ -482,21 +482,62 @@ export async function render(container) {
     });
   }
 
-  // Phone input: auto-fill name when exact match found
-  container.querySelector('#customer-phone').addEventListener('input', e => {
+  // Track manual edits to customer name so auto-fill doesn't overwrite user input
+  const custNameInput = container.querySelector('#customer-name');
+  if (custNameInput) {
+    custNameInput.addEventListener('input', () => {
+      custNameInput.dataset.autofilled = 'false';
+    });
+  }
+
+  // Phone input: auto-fill/clear/update name when phone changes (works for all roles via phone index)
+  let _phoneLookupSeq = 0;
+  container.querySelector('#customer-phone').addEventListener('input', async e => {
     const raw   = e.target.value.trim();
     const errEl = document.getElementById('phone-err');
+    const norm  = raw ? normalizeIndianPhone(raw) : null;
     if (raw) {
-      const norm = normalizeIndianPhone(raw);
       if (errEl) errEl.style.display = norm === false ? 'block' : 'none';
     } else {
       if (errEl) errEl.style.display = 'none';
     }
-    // Auto-fill name when exact match found
-    const match = findCustomerByPhone(_customers, raw);
+
+    const nameEl = document.getElementById('customer-name');
+    const applyMatch = (match) => {
+      if (!nameEl) return;
+      if (match) {
+        if (!nameEl.value || nameEl.dataset.autofilled === 'true') {
+          nameEl.value = match.name || '';
+          nameEl.dataset.autofilled = 'true';
+        }
+      } else if (nameEl.dataset.autofilled === 'true') {
+        nameEl.value = '';
+        nameEl.dataset.autofilled = 'false';
+      }
+    };
+
+    let match = findCustomerByPhone(_customers, raw);
     if (match) {
-      const nameEl = document.getElementById('customer-name');
-      if (nameEl && !nameEl.value) nameEl.value = match.name;
+      applyMatch(match);
+      return;
+    }
+
+    // Clear previously auto-filled name immediately if digits were removed / no longer match
+    applyMatch(null);
+
+    // For roles without customers.view (e.g. cashier), do single-doc index lookup when phone is valid
+    if (raw && norm && norm !== false) {
+      const seq = ++_phoneLookupSeq;
+      const hit = await lookupCustomerByPhone(raw);
+      if (seq !== _phoneLookupSeq) return; // stale response
+      const currentRaw = document.getElementById('customer-phone')?.value.trim() || '';
+      if (currentRaw !== raw) return;
+      if (hit) {
+        if (!findCustomerByPhone(_customers, raw)) {
+          _customers.push(hit);
+        }
+        applyMatch(hit);
+      }
     }
   });
 

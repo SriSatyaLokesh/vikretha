@@ -44,8 +44,8 @@
 
 | File | Purpose |
 | :--- | :--- |
-| `lib/customers.js` | **New.** Shared plug-and-play customer repository (CRUD, phone/GSTIN validation, `customer_phone_index` lookup, checkout upsert, bill lookup, summary helpers). |
-| `firestore.rules` | Add `shops/{shopId}/customer_phone_index/{phoneKey}` (`allow get` for `billing.create`/`customers.view`, `allow list: if false`) so cashiers can upsert without duplicates while keeping the directory private. |
+| `lib/customers.js` | **New.** Shared plug-and-play customer repository (CRUD, phone/GSTIN validation, `customer_phone_index` lookup with `{ customerId, name }`, checkout upsert, bill lookup, summary helpers). |
+| `firestore.rules` | Add `shops/{shopId}/customer_phone_index/{phoneKey}` (`allow get` for `billing.create`/`customers.view`, `allow list: if false`) so cashiers can auto-fill names and upsert without duplicates while keeping the directory private. |
 | `lib/rbac.js` | Add `customers` route access (`customers.view`) and update `getDefaultRoute()` fallback to `'customers'`. |
 | `app.js` | Add `customers` nav icon, `PROTECTED_ROUTES`, `_routeTitles`, `Alt+C` shortcut, and responsive mobile "More" overflow menu when > 5 nav items are authorized. |
 | `modules/customers.js` | **New.** Dedicated `#/customers` list + `#/customers/:id` edit/detail screen. |
