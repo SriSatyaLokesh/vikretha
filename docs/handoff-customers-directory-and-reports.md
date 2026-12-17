@@ -32,6 +32,7 @@
 5. **Billing, Amendment & Receipt Integration (`modules/billing.js`, `modules/reports.js`, `modules/receipt.js`, `scripts/backfill-customers.js`):**
    - Checkout writes `customer_id` on `sales` and atomically increments `salesCount` & `totalBilled` on the customer doc.
    - Billing phone input auto-fills, updates, or clears `#customer-name` when digits change (tracked via `dataset.autofilled` so manual name edits are preserved), and works for cashiers via `lookupCustomerByPhone`.
+   - Fixed `submitSale()` in `modules/billing.js` to use `new FieldPath('sizes', item.size_key, 'stock')` when decrementing per-size stock so size keys containing `/` (e.g. `Black/9`) do not fail Firestore field-path validation.
    - Sale amendment (`_saveEdit`) adjusts `totalBilled` via `adjustCustomerBilledTotal`.
    - Sale Detail and Receipt customer links route to `#/customers/<id>`.
 
@@ -42,3 +43,4 @@
 - Verified live by user: `firestore.rules` deployed, cashier phone auto-fill and name clearing/updating on digit edits confirmed working.
 - **Pending for Future Release:**
   1. When manually requested, remove `ensureAllCustomersBackfilled` (`TODO(remove-future-release)`).
+  2. Optional follow-up: `modules/inventory.js` still uses string-interpolated `sizes.${sizeKey}.stock` in batch restock/delete (`lines 2210, 2807, 3187`); switch to `FieldPath` if restocking/deleting batches with `/` in size keys.

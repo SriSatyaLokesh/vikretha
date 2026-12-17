@@ -9,7 +9,7 @@ import { auth } from '../lib/firebase-init.js';
 import {
   collection, doc, addDoc, runTransaction, writeBatch,
   onSnapshot, increment, serverTimestamp, getDocs, setDoc,
-  query, where
+  query, where, FieldPath
 } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { SHOP_ID, CURRENCY, LOCALE } from '../shop.config.js';
 import { toast } from '../lib/toast.js';
@@ -1613,7 +1613,7 @@ async function _handleSubmit(container) {
       if (!item.item_id) continue;   // skip ad-hoc items (no inventory doc)
       const invRef = doc(db, 'shops', SHOP_ID, 'inventory', item.item_id);
       if (item.size_key) {
-        batch.update(invRef, { [`sizes.${item.size_key}.stock`]: increment(-item.qty) });
+        batch.update(invRef, new FieldPath('sizes', item.size_key, 'stock'), increment(-item.qty));
       } else {
         batch.update(invRef, { stock: increment(-item.qty) });
       }
