@@ -61,3 +61,6 @@ In **Reports → Purchase Batches**, users can see which items belong to each ba
   - Inside open menu: `ArrowDown` / `ArrowUp` move between items, `Home` / `End` jump to first / last item, `Escape` closes the menu and returns focus to the trigger, and `Tab` closes the menu as focus moves to the next control.
   - Activating `×` or `Clear (N)` returns focus to the filter's trigger button.
 - **Focus styling:** `.inv-multi-opt:focus-within` and `.inv-filter-x:focus-visible` provide clear keyboard focus indicators.
+
+### 4.3 Item Modal Price Field Order (`_showPieceModal`)
+- Swap `costCol` (Purchase Cost + Purchase GST checkbox) and `priceCol` (Selling Price + Selling GST checkbox) inside `priceGridWrap` so Purchase Cost appears first (left) when `cost_price.view` is enabled, followed by Selling Price (right).

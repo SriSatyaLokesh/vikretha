@@ -1356,8 +1356,8 @@ function _showPieceModal(container, titleText, item, onSave, onDelete) {
   costCol.appendChild(purchaseGstWrap);
   costCol.appendChild(purchaseGstPreview);
 
-  priceGridWrap.appendChild(priceCol);
   if (canSeeCost) priceGridWrap.appendChild(costCol);
+  priceGridWrap.appendChild(priceCol);
   form.appendChild(priceGridWrap);
 
   const marginBadge = document.createElement('div');
