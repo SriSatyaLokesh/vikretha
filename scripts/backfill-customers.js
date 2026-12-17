@@ -56,7 +56,8 @@ async function run() {
     const indexKey = (digits.length === 12 && digits.startsWith('91')) ? digits.slice(2) : (digits || phoneKey);
     if (indexKey) {
       await shopRef.collection('customer_phone_index').doc(indexKey).set({
-        customerId: custDoc.id
+        customerId: custDoc.id,
+        name: data.name || ''
       }, { merge: true });
     }
     updated += 1;
