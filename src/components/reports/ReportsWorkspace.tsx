@@ -13,6 +13,7 @@ export interface ReportsWorkspaceProps {
   sales: ExportableSaleRecord[];
   canViewCostPrice: boolean;
   canExport: boolean;
+  canSearchPhone?: boolean;
   currency: string;
   locale: string;
   onOpenReceipt: (saleId: string) => void;
@@ -23,6 +24,7 @@ export function ReportsWorkspace({
   sales,
   canViewCostPrice,
   canExport,
+  canSearchPhone = false,
   currency,
   locale,
   onOpenReceipt,
@@ -39,10 +41,10 @@ export function ReportsWorkspace({
       return (
         s.saleId.toLowerCase().includes(q) ||
         String(s.customer_name || '').toLowerCase().includes(q) ||
-        String(s.customer_phone || '').toLowerCase().includes(q)
+        (canSearchPhone && String(s.customer_phone || '').toLowerCase().includes(q))
       );
     });
-  }, [sales, search, payFilter]);
+  }, [sales, search, payFilter, canSearchPhone]);
 
   const columns = useMemo<ColumnDef<ExportableSaleRecord, unknown>[]>(() => {
     const cols: ColumnDef<ExportableSaleRecord, unknown>[] = [

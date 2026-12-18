@@ -75,6 +75,7 @@ export function AppShell({
     },
     ...visibleNav.map((item) => ({
       key: item.shortcut,
+      code: `Digit${item.shortcut}`,
       alt: true,
       allowInInput: true,
       handler: () => onNavigate(item.id),

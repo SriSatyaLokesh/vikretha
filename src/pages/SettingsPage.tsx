@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { getShopConfigSync, type ThemeId } from '@/lib/config';
 import { getFirebaseDb } from '@/lib/firebase';
-import { can, ROLE_META, type RBACContext } from '@/lib/rbac';
+import { ROLE_META, type RBACContext } from '@/lib/rbac';
 import { SettingsWorkspace } from '@/components/settings/SettingsWorkspace';
 
 export function SettingsPage({ rbac }: { rbac: RBACContext }) {
@@ -26,7 +26,7 @@ export function SettingsPage({ rbac }: { rbac: RBACContext }) {
       shopName={cfg.SHOP_NAME}
       userEmail={rbac.email}
       userRole={roleLabel}
-      onOpenAdmin={rbac.role === 'owner' || can(rbac, 'settings.view') ? () => navigate('/adminSettings') : undefined}
+      onOpenAdmin={rbac.role === 'owner' ? () => navigate('/adminSettings') : undefined}
       onSaveTheme={handleSaveTheme}
     />
   );

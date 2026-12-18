@@ -10,6 +10,12 @@ export interface ExportableSaleRecord {
   timestamp?: { toDate?: () => Date; seconds?: number } | null;
 }
 
+export function sanitizeSpreadsheetCell(value: string | number | null | undefined): string {
+  const str = String(value ?? '');
+  if (!str) return '';
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+}
+
 export function buildSalesExportRows(
   sales: ExportableSaleRecord[],
   options: { includePii: boolean; includeProfit: boolean },
@@ -21,17 +27,18 @@ export function buildSalesExportRows(
         ? new Date(s.timestamp.seconds * 1000).toISOString().slice(0, 10)
         : '';
 
+    const itemsSummary = (s.items || []).map((i) => `${i.name} x${i.qty}`).join(', ');
     const row: Record<string, string | number> = {
-      'Bill ID': s.saleId,
+      'Bill ID': sanitizeSpreadsheetCell(s.saleId),
       Date: dateVal,
-      Customer: s.customer_name || 'Walk-in',
-      'Payment Mode': (s.payment_mode || 'cash').toUpperCase(),
-      Items: (s.items || []).map((i) => `${i.name} x${i.qty}`).join(', '),
+      Customer: sanitizeSpreadsheetCell(s.customer_name || 'Walk-in'),
+      'Payment Mode': sanitizeSpreadsheetCell((s.payment_mode || 'cash').toUpperCase()),
+      Items: sanitizeSpreadsheetCell(itemsSummary),
       Total: Number(s.total || 0),
     };
 
     if (options.includePii) {
-      row['Customer Phone'] = s.customer_phone || '';
+      row['Customer Phone'] = sanitizeSpreadsheetCell(s.customer_phone || '');
     }
     if (options.includeProfit) {
       row.COGS = Number(s.cogs || 0);

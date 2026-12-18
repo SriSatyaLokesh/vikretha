@@ -60,8 +60,10 @@ export function DataTable<TData>({
               <TableRow key={hg.id}>
                 {hg.headers.map((header) => {
                   const canSort = header.column.getCanSort();
+                  const sortDir = header.column.getIsSorted();
+                  const ariaSort = sortDir === 'asc' ? 'ascending' : sortDir === 'desc' ? 'descending' : canSort ? 'none' : undefined;
                   return (
-                    <TableHead key={header.id}>
+                    <TableHead key={header.id} aria-sort={ariaSort}>
                       {header.isPlaceholder ? null : canSort ? (
                         <button
                           type="button"
@@ -84,8 +86,19 @@ export function DataTable<TData>({
             {table.getRowModel().rows.map((row) => (
               <TableRow
                 key={row.id}
+                tabIndex={onRowClick ? 0 : undefined}
                 onClick={onRowClick ? () => onRowClick(row.original) : undefined}
-                className={onRowClick ? 'cursor-pointer' : undefined}
+                onKeyDown={
+                  onRowClick
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onRowClick(row.original);
+                        }
+                      }
+                    : undefined
+                }
+                className={onRowClick ? 'cursor-pointer focus-visible:outline-2 focus-visible:outline-ring' : undefined}
               >
                 {row.getVisibleCells().map((cell) => (
                   <TableCell key={cell.id}>

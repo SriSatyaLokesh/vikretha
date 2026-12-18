@@ -39,6 +39,7 @@ export function CustomersWorkspace({
   const [email, setEmail] = useState('');
   const [gstin, setGstin] = useState('');
   const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -154,17 +155,27 @@ export function CustomersWorkspace({
           <DialogFooter>
             <Button
               type="button"
+              disabled={saving}
               onClick={async () => {
+                if (saving) return;
                 const res = validateCustomerInput({ name, phone, email, gstin });
                 if (!res.valid || !res.cleaned) {
                   setErr(res.error || 'Invalid customer details');
                   return;
                 }
-                await onCreateCustomer(res.cleaned);
-                setOpen(false);
+                setSaving(true);
+                setErr('');
+                try {
+                  await onCreateCustomer(res.cleaned);
+                  setOpen(false);
+                } catch (e) {
+                  setErr((e as Error).message || 'Could not save customer.');
+                } finally {
+                  setSaving(false);
+                }
               }}
             >
-              Save Customer
+              {saving ? 'Saving...' : 'Save Customer'}
             </Button>
           </DialogFooter>
         </DialogContent>

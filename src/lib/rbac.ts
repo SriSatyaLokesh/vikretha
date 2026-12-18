@@ -338,7 +338,7 @@ export function getDefaultRoute(rbacCtx: RBACContext | null | undefined): string
   if (can(rbacCtx, 'customers.view')) return 'customers';
   if (can(rbacCtx, 'batches.manage')) return 'reports/batches';
   if (rbacCtx?.role === 'owner' || can(rbacCtx, 'settings.view')) return 'settings';
-  return 'billing';
+  return 'no-access';
 }
 
 export function canAccessRoute(
@@ -372,8 +372,9 @@ export function canAccessRoute(
       }
       return can(rbacCtx, 'reports.view') || can(rbacCtx, 'customers.view') || can(rbacCtx, 'batches.manage');
     case 'settings':
-    case 'adminSettings':
       return can(rbacCtx, 'settings.view');
+    case 'adminSettings':
+      return false;
     default:
       return false;
   }

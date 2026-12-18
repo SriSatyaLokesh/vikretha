@@ -2,10 +2,12 @@ import { useEffect, useRef } from 'react';
 
 export interface HotkeyBinding {
   key: string;
+  code?: string;
   ctrlOrMeta?: boolean;
   alt?: boolean;
   shift?: boolean;
   allowInInput?: boolean;
+  allowInDialog?: boolean;
   enabled?: boolean;
   handler: (event: KeyboardEvent) => void;
 }
@@ -16,6 +18,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+function hasOpenDialog(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.querySelector('[role="dialog"]'));
+}
+
 export function useHotkeys(bindings: HotkeyBinding[]): void {
   const latestRef = useRef(bindings);
   latestRef.current = bindings;
@@ -23,11 +29,13 @@ export function useHotkeys(bindings: HotkeyBinding[]): void {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const inInput = isEditableTarget(e.target);
+      const dialogOpen = hasOpenDialog();
       const keyLower = e.key.toLowerCase();
 
       for (const b of latestRef.current) {
         if (b.enabled === false) continue;
         if (inInput && !b.allowInInput) continue;
+        if (dialogOpen && !b.allowInDialog) continue;
 
         const wantCtrlOrMeta = Boolean(b.ctrlOrMeta);
         const wantAlt = Boolean(b.alt);
@@ -38,7 +46,8 @@ export function useHotkeys(bindings: HotkeyBinding[]): void {
         if (e.altKey !== wantAlt) continue;
         if (b.shift !== undefined && e.shiftKey !== wantShift) continue;
 
-        if (keyLower === b.key.toLowerCase()) {
+        const keyMatches = keyLower === b.key.toLowerCase() || (b.code ? e.code === b.code : false);
+        if (keyMatches) {
           e.preventDefault();
           b.handler(e);
           return;

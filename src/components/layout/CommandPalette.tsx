@@ -40,6 +40,7 @@ export function CommandPalette({ rbac, onNavigate, open: controlledOpen, onOpenC
       key: 'k',
       ctrlOrMeta: true,
       allowInInput: true,
+      allowInDialog: true,
       handler: () => setOpen(!open),
     },
   ]);

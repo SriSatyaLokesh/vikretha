@@ -31,11 +31,11 @@ export interface InventoryItemFormValues {
   id?: string;
   name: string;
   price: number;
-  purchase_price: number;
-  stock: number;
+  purchase_price?: number;
+  stock?: number;
   unit: string;
   barcode: string;
-  lowStockThreshold: number;
+  threshold: number;
 }
 
 export interface InventoryWorkspaceProps {
@@ -57,6 +57,12 @@ function getStock(item: InventoryItemRecord): number {
   return Number(item.stock ?? 0);
 }
 
+function getThreshold(item: InventoryItemRecord): number {
+  const val = item.threshold ?? item.lowStockThreshold ?? 5;
+  const num = Number(val);
+  return Number.isFinite(num) ? num : 5;
+}
+
 export function InventoryWorkspace({
   items,
   canEdit,
@@ -73,7 +79,7 @@ export function InventoryWorkspace({
 
   // Add/Edit Modal state
   const [formOpen, setFormOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [editingItem, setEditingItem] = useState<InventoryItemRecord | null>(null);
   const [name, setName] = useState('');
   const [price, setPrice] = useState('');
   const [cost, setCost] = useState('');
@@ -84,6 +90,7 @@ export function InventoryWorkspace({
   const [dirty, setDirty] = useState(false);
   const [dirtyConfirmOpen, setDirtyConfirmOpen] = useState(false);
   const [formErr, setFormErr] = useState('');
+  const [saving, setSaving] = useState(false);
 
   // Restock Modal state
   const [restockTarget, setRestockTarget] = useState<InventoryItemRecord | null>(null);
@@ -91,12 +98,18 @@ export function InventoryWorkspace({
   const [restockCost, setRestockCost] = useState('');
   const [includeGst, setIncludeGst] = useState(false);
   const [gstPct, setGstPct] = useState('18');
+  const [restockErr, setRestockErr] = useState('');
+  const [restocking, setRestocking] = useState(false);
+
+  // Delete confirmation state
+  const [deleteTarget, setDeleteTarget] = useState<InventoryItemRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return items.filter((it) => {
       const s = getStock(it);
-      const low = Number(it.lowStockThreshold ?? 5);
+      const low = getThreshold(it);
       if (stockFilter === 'out' && s > 0) return false;
       if (stockFilter === 'low' && (s <= 0 || s > low)) return false;
       if (!q) return true;
@@ -108,7 +121,7 @@ export function InventoryWorkspace({
   }, [items, search, stockFilter]);
 
   function openNewModal() {
-    setEditingId(undefined);
+    setEditingItem(null);
     setName('');
     setPrice('');
     setCost('');
@@ -122,49 +135,77 @@ export function InventoryWorkspace({
   }
 
   function openEditModal(item: InventoryItemRecord) {
-    setEditingId(item.id);
+    setEditingItem(item);
     setName(String(item.name || ''));
     setPrice(String(item.price ?? ''));
     setCost(String(item.purchase_price ?? ''));
     setStock(String(getStock(item)));
     setUnit(String(item.unit || 'pcs'));
     setBarcode(String(item.barcode || ''));
-    setThreshold(String(item.lowStockThreshold ?? 5));
+    setThreshold(String(getThreshold(item)));
     setDirty(false);
     setFormErr('');
     setFormOpen(true);
   }
 
   async function handleSave() {
+    if (saving) return;
     const cleanName = name.trim();
-    const sellNum = Number.parseFloat(price) || 0;
-    const costNum = Number.parseFloat(cost) || 0;
-    const stockNum = Number.parseFloat(stock) || 0;
-    const thresholdNum = Number.parseFloat(threshold) || 5;
+    const sellNum = Number.parseFloat(price);
+    const costNum = Number.parseFloat(cost);
+    const stockNum = stock.trim() === '' ? 0 : Number.parseFloat(stock);
+    const parsedThreshold = Number.parseFloat(threshold);
+    const thresholdNum = Number.isFinite(parsedThreshold) && parsedThreshold >= 0 ? parsedThreshold : 5;
     const cleanBarcode = barcode.trim();
 
     if (!cleanName) {
       setFormErr('Item name is required.');
       return;
     }
-    if (cleanBarcode && isBarcodeDuplicate(items, cleanBarcode, editingId || null)) {
+    if (!Number.isFinite(sellNum) || sellNum <= 0) {
+      setFormErr('Selling price must be greater than 0.');
+      return;
+    }
+    if (!editingItem?.hasSizes && (!Number.isFinite(stockNum) || stockNum < 0)) {
+      setFormErr('Stock must be 0 or greater.');
+      return;
+    }
+    if (canViewCostPrice && cost.trim() !== '' && (!Number.isFinite(costNum) || costNum < 0)) {
+      setFormErr('Purchase cost cannot be negative.');
+      return;
+    }
+    if (cleanBarcode && isBarcodeDuplicate(items, cleanBarcode, editingItem?.id || null)) {
       setFormErr(`Barcode "${cleanBarcode}" is already used by another item.`);
       return;
     }
 
     setFormErr('');
-    await onSaveItem({
-      id: editingId,
-      name: cleanName,
-      price: sellNum,
-      purchase_price: costNum,
-      stock: stockNum,
-      unit: unit.trim() || 'pcs',
-      barcode: cleanBarcode,
-      lowStockThreshold: thresholdNum,
-    });
-    setDirty(false);
-    setFormOpen(false);
+    setSaving(true);
+    try {
+      const payload: InventoryItemFormValues = {
+        id: editingItem?.id,
+        name: cleanName,
+        price: sellNum,
+        unit: unit.trim() || 'pcs',
+        barcode: cleanBarcode,
+        threshold: thresholdNum,
+      };
+      if (!editingItem?.hasSizes) {
+        payload.stock = stockNum;
+      }
+      if (canViewCostPrice) {
+        payload.purchase_price = Number.isFinite(costNum) ? costNum : 0;
+      } else if (!editingItem) {
+        payload.purchase_price = 0;
+      }
+      await onSaveItem(payload);
+      setDirty(false);
+      setFormOpen(false);
+    } catch (err) {
+      setFormErr((err as Error).message || 'Could not save inventory item.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   const columns = useMemo<ColumnDef<InventoryItemRecord, unknown>[]>(() => {
@@ -187,7 +228,7 @@ export function InventoryWorkspace({
         accessorFn: (row) => getStock(row),
         cell: ({ row }) => {
           const s = getStock(row.original);
-          const low = Number(row.original.lowStockThreshold ?? 5);
+          const low = getThreshold(row.original);
           return (
             <Badge variant={s <= 0 ? 'danger' : s <= low ? 'warning' : 'success'} className="tabular-nums">
               {s} {row.original.unit || 'pcs'}
@@ -240,20 +281,23 @@ export function InventoryWorkspace({
           <div className="flex items-center gap-1">
             {canEdit && (
               <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Restock ${row.original.name}`}
-                  onClick={() => {
-                    setRestockTarget(row.original);
-                    setRestockQty('');
-                    setRestockCost(String(row.original.purchase_price ?? ''));
-                    setIncludeGst(false);
-                  }}
-                >
-                  <PackagePlus className="size-4" />
-                </Button>
+                {!row.original.hasSizes && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Restock ${row.original.name}`}
+                    onClick={() => {
+                      setRestockTarget(row.original);
+                      setRestockQty('');
+                      setRestockCost(String(row.original.purchase_price ?? ''));
+                      setIncludeGst(false);
+                      setRestockErr('');
+                    }}
+                  >
+                    <PackagePlus className="size-4" />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -271,7 +315,7 @@ export function InventoryWorkspace({
                 variant="ghost"
                 size="icon-sm"
                 aria-label={`Delete ${row.original.name}`}
-                onClick={() => void onDeleteItem(row.original)}
+                onClick={() => setDeleteTarget(row.original)}
               >
                 <Trash2 className="size-4 text-destructive" />
               </Button>
@@ -282,7 +326,7 @@ export function InventoryWorkspace({
     }
 
     return cols;
-  }, [canViewCostPrice, canEdit, canDelete, currency, locale, onDeleteItem]);
+  }, [canViewCostPrice, canEdit, canDelete, currency, locale]);
 
   return (
     <div className="flex flex-col gap-4">
@@ -327,18 +371,50 @@ export function InventoryWorkspace({
         emptyDescription="Add an item or adjust your search and stock filters."
         mobileCardRenderer={(item) => {
           const s = getStock(item);
-          const low = Number(item.lowStockThreshold ?? 5);
+          const low = getThreshold(item);
           return (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5">
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold">{item.name}</p>
-                <p className="tabular-nums text-sm text-primary">
-                  {formatCurrency(Number(item.price || 0), currency, locale)}
-                </p>
+            <div className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{item.name}</p>
+                  <p className="tabular-nums text-sm text-primary">
+                    {formatCurrency(Number(item.price || 0), currency, locale)}
+                  </p>
+                </div>
+                <Badge variant={s <= 0 ? 'danger' : s <= low ? 'warning' : 'success'} className="tabular-nums">
+                  {s} {item.unit || 'pcs'}
+                </Badge>
               </div>
-              <Badge variant={s <= 0 ? 'danger' : s <= low ? 'warning' : 'success'} className="tabular-nums">
-                {s} {item.unit || 'pcs'}
-              </Badge>
+              {(canEdit || canDelete) && (
+                <div className="flex items-center justify-end gap-1 border-t border-border pt-2">
+                  {canEdit && !item.hasSizes && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setRestockTarget(item);
+                        setRestockQty('');
+                        setRestockCost(String(item.purchase_price ?? ''));
+                        setIncludeGst(false);
+                        setRestockErr('');
+                      }}
+                    >
+                      Restock
+                    </Button>
+                  )}
+                  {canEdit && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => openEditModal(item)}>
+                      Edit
+                    </Button>
+                  )}
+                  {canDelete && (
+                    <Button type="button" variant="destructive" size="sm" onClick={() => setDeleteTarget(item)}>
+                      Delete
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           );
         }}
@@ -357,7 +433,7 @@ export function InventoryWorkspace({
       >
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{editingId ? 'Edit Item' : 'Add Inventory Item'}</DialogTitle>
+            <DialogTitle>{editingItem ? 'Edit Item' : 'Add Inventory Item'}</DialogTitle>
             <DialogDescription>Manage pricing, stock count, unit, and barcode.</DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -409,6 +485,7 @@ export function InventoryWorkspace({
                 type="number"
                 min="0"
                 step="any"
+                disabled={Boolean(editingItem?.hasSizes)}
                 value={stock}
                 onChange={(e) => {
                   setStock(e.target.value);
@@ -460,8 +537,8 @@ export function InventoryWorkspace({
           )}
 
           <DialogFooter>
-            <Button type="button" onClick={() => void handleSave()}>
-              Save Item
+            <Button type="button" disabled={saving} onClick={() => void handleSave()}>
+              {saving ? 'Saving...' : 'Save Item'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -535,21 +612,74 @@ export function InventoryWorkspace({
                 )}
               </>
             )}
+            {restockErr && (
+              <Alert variant="destructive">
+                <AlertDescription>{restockErr}</AlertDescription>
+              </Alert>
+            )}
           </div>
           <DialogFooter>
             <Button
               type="button"
+              disabled={restocking}
               onClick={async () => {
-                if (!restockTarget) return;
-                const qty = Number.parseFloat(restockQty) || 0;
-                if (qty <= 0) return;
+                if (!restockTarget || restocking) return;
+                const qty = Number.parseFloat(restockQty);
+                if (!Number.isFinite(qty) || qty <= 0) {
+                  setRestockErr('Enter a positive restock quantity.');
+                  return;
+                }
                 const rawCost = Number.parseFloat(restockCost) || 0;
-                const unitCost = includeGst ? applyGst(rawCost, Number.parseFloat(gstPct) || 0) : rawCost;
-                await onRestockItem(restockTarget, qty, unitCost);
-                setRestockTarget(null);
+                const unitCost = canViewCostPrice
+                  ? includeGst
+                    ? applyGst(rawCost, Number.parseFloat(gstPct) || 0)
+                    : rawCost
+                  : Number(restockTarget.purchase_price || 0);
+                setRestocking(true);
+                setRestockErr('');
+                try {
+                  await onRestockItem(restockTarget, qty, unitCost);
+                  setRestockTarget(null);
+                } catch (err) {
+                  setRestockErr((err as Error).message || 'Restock failed.');
+                } finally {
+                  setRestocking(false);
+                }
               }}
             >
-              Confirm Restock
+              {restocking ? 'Restocking...' : 'Confirm Restock'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Confirmation Dialog */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(next) => !next && setDeleteTarget(null)}>
+        <DialogContent className="sm:max-w-md" hideClose>
+          <DialogHeader>
+            <DialogTitle>Delete {deleteTarget?.name}?</DialogTitle>
+            <DialogDescription>This permanently removes the item from your inventory catalog.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget || deleting) return;
+                setDeleting(true);
+                try {
+                  await onDeleteItem(deleteTarget);
+                  setDeleteTarget(null);
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              {deleting ? 'Deleting...' : 'Delete Item'}
             </Button>
           </DialogFooter>
         </DialogContent>

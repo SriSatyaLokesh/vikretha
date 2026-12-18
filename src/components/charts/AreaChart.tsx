@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { cn } from '@/lib/utils';
 
 export interface ChartPoint {
@@ -27,6 +27,18 @@ export function AreaChart({ data, ariaLabel, formatValue = (v) => String(v), cla
     const todayIdx = data.findIndex((d) => d.isToday);
     return todayIdx >= 0 ? todayIdx : data.length > 0 ? data.length - 1 : null;
   });
+
+  useEffect(() => {
+    if (data.length === 0) {
+      setActiveIdx(null);
+      return;
+    }
+    setActiveIdx((prev) => {
+      if (prev !== null && prev < data.length) return prev;
+      const todayIdx = data.findIndex((d) => d.isToday);
+      return todayIdx >= 0 ? todayIdx : data.length - 1;
+    });
+  }, [data]);
 
   if (data.length === 0) {
     return (
@@ -137,7 +149,7 @@ export function AreaChart({ data, ariaLabel, formatValue = (v) => String(v), cla
                     setActiveIdx((prev) => (prev === null ? 0 : Math.max(0, prev - 1)));
                   }
                 }}
-                className="cursor-pointer focus:outline-none"
+                className="cursor-pointer focus:outline-none focus-visible:stroke-ring focus-visible:stroke-2"
               />
             </g>
           );

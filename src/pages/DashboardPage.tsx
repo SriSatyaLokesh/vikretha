@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { getShopConfigSync } from '@/lib/config';
 import type { InventoryItemRecord } from '@/lib/costing';
 import { getFirebaseDb } from '@/lib/firebase';
 import { can, type RBACContext } from '@/lib/rbac';
+import { getLocalDateKey } from '@/lib/utils';
 import type { ChartPoint } from '@/components/charts/AreaChart';
 import { DashboardWorkspace } from '@/components/dashboard/DashboardWorkspace';
 
@@ -23,14 +25,18 @@ export function DashboardPage({ rbac }: { rbac: RBACContext }) {
     let active = true;
     async function load() {
       const db = getFirebaseDb();
-      const todayKey = new Date().toISOString().slice(0, 10);
+      const todayDate = new Date();
+      const todayKey = getLocalDateKey(todayDate);
       const monthKey = todayKey.slice(0, 7);
+      const start30Date = new Date(todayDate);
+      start30Date.setDate(start30Date.getDate() - 29);
+      const start30Key = getLocalDateKey(start30Date);
 
       const [todaySnap, monthSnap, invSnap, dailySnap] = await Promise.all([
         getDoc(doc(db, 'shops', cfg.SHOP_ID, 'daily_summary', todayKey)),
         getDoc(doc(db, 'shops', cfg.SHOP_ID, 'monthly_summary', monthKey)),
         getDocs(collection(db, 'shops', cfg.SHOP_ID, 'inventory')),
-        getDocs(collection(db, 'shops', cfg.SHOP_ID, 'daily_summary')),
+        getDocs(query(collection(db, 'shops', cfg.SHOP_ID, 'daily_summary'), where('date', '>=', start30Key))),
       ]);
 
       if (!active) return;
@@ -51,7 +57,8 @@ export function DashboardPage({ rbac }: { rbac: RBACContext }) {
           const stock = it.hasSizes && it.sizes
             ? Object.values(it.sizes).reduce((s, v) => s + Number(v.stock || 0), 0)
             : Number(it.stock ?? 0);
-          return stock <= Number(it.lowStockThreshold ?? 5);
+          const threshold = Number(it.threshold ?? it.lowStockThreshold ?? 5);
+          return stock <= threshold;
         }),
       );
 
@@ -66,7 +73,7 @@ export function DashboardPage({ rbac }: { rbac: RBACContext }) {
         for (let i = days - 1; i >= 0; i--) {
           const dt = new Date();
           dt.setDate(dt.getDate() - i);
-          const iso = dt.toISOString().slice(0, 10);
+          const iso = getLocalDateKey(dt);
           const hit = byDate.get(iso);
           pts.push({
             label: dt.toLocaleDateString(cfg.LOCALE, { day: 'numeric', month: 'short' }),
@@ -82,7 +89,9 @@ export function DashboardPage({ rbac }: { rbac: RBACContext }) {
       setChart30d(buildSeries(30));
     }
 
-    void load().catch(() => {});
+    void load().catch(() => {
+      toast.error('Failed to load dashboard metrics');
+    });
     return () => {
       active = false;
     };

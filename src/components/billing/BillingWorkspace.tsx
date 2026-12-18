@@ -5,6 +5,7 @@ import {
   type InventoryItemRecord,
 } from '@/lib/costing';
 import type { CustomerRecord } from '@/lib/customers';
+import { isValidPhone } from '@/lib/customers';
 import { useHotkeys } from '@/lib/shortcuts';
 import { cn, formatCurrency } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -90,6 +91,7 @@ export function BillingWorkspace({
   const [custName, setCustName] = useState('');
   const [submitErr, setSubmitErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   // Variant picker state
   const [variantItem, setVariantItem] = useState<InventoryItemRecord | null>(null);
@@ -168,6 +170,11 @@ export function BillingWorkspace({
     if (barcodeHit) {
       if (barcodeHit.sizeKey && barcodeHit.item.sizes?.[barcodeHit.sizeKey]) {
         const sz = barcodeHit.item.sizes[barcodeHit.sizeKey];
+        const szStock = Number(sz.stock ?? 0);
+        if (szStock <= 0) {
+          setSubmitErr(`"${barcodeHit.item.name} (${barcodeHit.sizeKey})" is out of stock.`);
+          return;
+        }
         addLineToCart({
           key: `${barcodeHit.item.id}::${barcodeHit.sizeKey}`,
           item_id: barcodeHit.item.id,
@@ -177,7 +184,7 @@ export function BillingWorkspace({
           unit: String(barcodeHit.item.unit || 'pcs'),
           size_key: barcodeHit.sizeKey,
           size_label: barcodeHit.sizeKey,
-          maxStock: Number(sz.stock ?? 0),
+          maxStock: szStock,
         });
       } else {
         handleProductSelect(barcodeHit.item);
@@ -205,8 +212,14 @@ export function BillingWorkspace({
   }
 
   async function handleCheckout() {
+    if (submittingRef.current) return;
     if (cart.length === 0) {
       setSubmitErr('Add at least one product to the cart.');
+      return;
+    }
+    const cleanPhone = custPhone.trim();
+    if (cleanPhone && !isValidPhone(cleanPhone)) {
+      setSubmitErr('Customer phone must be 10 digits or +91XXXXXXXXXX.');
       return;
     }
     const splitObj =
@@ -219,6 +232,10 @@ export function BillingWorkspace({
         : null;
 
     if (splitObj) {
+      if (splitObj.cash < 0 || splitObj.upi < 0 || splitObj.card < 0) {
+        setSubmitErr('Split amounts cannot be negative.');
+        return;
+      }
       const splitSum = +(splitObj.cash + splitObj.upi + splitObj.card).toFixed(2);
       if (Math.abs(splitSum - total) > 0.01) {
         setSubmitErr(
@@ -233,6 +250,7 @@ export function BillingWorkspace({
     }
 
     setSubmitErr('');
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await onSubmitSale({
@@ -243,11 +261,12 @@ export function BillingWorkspace({
         payment_mode: paymentMode,
         payment_split: splitObj,
         customer_name: custName.trim() || null,
-        customer_phone: custPhone.trim() || null,
+        customer_phone: cleanPhone || null,
       });
     } catch (err) {
       setSubmitErr((err as Error).message || 'Could not complete sale.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }

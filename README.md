@@ -126,12 +126,11 @@ export const THEME_COLOR = "#2563eb";
 
 The rules ensure only email addresses in your shop's `authorized_emails` list can read or write data. The first sign-in bootstraps this list with your email automatically.
 
-### Step 6 — Enable GitHub Pages
+### Step 6 — Enable GitHub Pages or Cloudflare Pages
 
-1. Go to your fork on GitHub → **Settings** → **Pages** (left sidebar)
-2. Under **Source**: select **Deploy from a branch**
-3. **Branch**: `main`, **Folder**: `/ (root)` → **Save**
-4. After ~60 seconds, your site is live at: `https://{your-username}.github.io/{repo-name}/`
+- **GitHub Pages (public repos):** Go to **Settings → Pages** → under **Source**, select **GitHub Actions** (`.github/workflows/deploy.yml` builds and deploys `dist/` automatically on push to `main`).
+- **Cloudflare Pages (public & private repos):** Connect your fork, set **Build command** to `npm run build`, and **Build output directory** to `dist`.
+- See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for quota details and local `npm run dev` / `npm run build` commands.
 
 ### Step 7 — First sign-in
 

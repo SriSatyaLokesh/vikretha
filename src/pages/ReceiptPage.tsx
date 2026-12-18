@@ -24,8 +24,9 @@ export function ReceiptPage() {
         return;
       }
       try {
+        const decodedId = decodeURIComponent(saleId);
         const [snap, remoteCfg] = await Promise.all([
-          getDoc(doc(getFirebaseDb(), 'shops', cfg.SHOP_ID, 'sales', decodeURIComponent(saleId))),
+          getDoc(doc(getFirebaseDb(), 'shops', cfg.SHOP_ID, 'sales', decodedId)),
           getShopDocConfig(),
         ]);
         if (!active) return;
@@ -33,6 +34,8 @@ export function ReceiptPage() {
         if (snap.exists()) {
           setSale({ saleId: snap.id, ...(snap.data() as Omit<ReceiptSaleRecord, 'saleId'>) });
         }
+      } catch {
+        // Invalid URI encoding or Firestore read failure shows Receipt not found
       } finally {
         if (active) setLoading(false);
       }

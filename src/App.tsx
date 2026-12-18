@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { Toaster } from 'sonner';
@@ -12,6 +12,7 @@ import {
   resolvePermissions,
   type RBACContext,
 } from '@/lib/rbac';
+import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SetupRequired } from '@/components/common/SetupRequired';
 import { AppShell } from '@/components/layout/AppShell';
@@ -29,6 +30,27 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ de
 const AdminSettingsPage = lazy(() =>
   import('@/pages/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage })),
 );
+
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="mx-auto flex max-w-md flex-col items-center gap-3 p-8 text-center">
+          <h2 className="text-lg font-semibold">Something went wrong</h2>
+          <p className="text-sm text-muted-foreground">Try reloading this screen or returning to the home page.</p>
+          <Button type="button" onClick={() => this.setState({ hasError: false })}>
+            Retry
+          </Button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function RouteLoader() {
   return (
@@ -52,8 +74,8 @@ function AuthenticatedShell({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const activeRoute = location.pathname.replace(/^\//, '').split('/')[0] || getDefaultRoute(rbac);
   const defaultRoute = getDefaultRoute(rbac);
+  const activeRoute = location.pathname.replace(/^\//, '').split('/')[0] || defaultRoute;
 
   return (
     <AppShell
@@ -65,43 +87,124 @@ function AuthenticatedShell({
       onNavigate={(route) => navigate(`/${route}`)}
       onSignOut={onSignOut}
     >
-      <Suspense fallback={<RouteLoader />}>
-        <Routes>
-          <Route
-            path="/dashboard"
-            element={canAccessRoute(rbac, 'dashboard') ? <DashboardPage rbac={rbac} /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/billing"
-            element={canAccessRoute(rbac, 'billing') ? <BillingPage rbac={rbac} /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/inventory"
-            element={canAccessRoute(rbac, 'inventory') ? <InventoryPage rbac={rbac} /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/customers"
-            element={canAccessRoute(rbac, 'customers') ? <CustomersPage /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/reports"
-            element={canAccessRoute(rbac, 'reports') ? <ReportsPage rbac={rbac} /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/receipt/:saleId"
-            element={canAccessRoute(rbac, 'receipt') ? <ReceiptPage /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/settings"
-            element={canAccessRoute(rbac, 'settings') ? <SettingsPage rbac={rbac} /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route
-            path="/adminSettings"
-            element={canAccessRoute(rbac, 'adminSettings') ? <AdminSettingsPage /> : <Navigate to={`/${defaultRoute}`} replace />}
-          />
-          <Route path="*" element={<Navigate to={`/${defaultRoute}`} replace />} />
-        </Routes>
-      </Suspense>
+      <RouteErrorBoundary>
+        <Suspense fallback={<RouteLoader />}>
+          <Routes>
+            <Route
+              path="/dashboard"
+              element={
+                canAccessRoute(rbac, 'dashboard') ? (
+                  <DashboardPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/billing"
+              element={
+                canAccessRoute(rbac, 'billing') ? (
+                  <BillingPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/inventory"
+              element={
+                canAccessRoute(rbac, 'inventory') ? (
+                  <InventoryPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/inventory/:tab"
+              element={
+                canAccessRoute(rbac, 'inventory') ? (
+                  <InventoryPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/customers"
+              element={
+                canAccessRoute(rbac, 'customers') ? (
+                  <CustomersPage />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/reports"
+              element={
+                canAccessRoute(rbac, 'reports') ? (
+                  <ReportsPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/reports/:tab"
+              element={
+                canAccessRoute(rbac, 'reports') ? (
+                  <ReportsPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/receipt/:saleId"
+              element={
+                canAccessRoute(rbac, 'receipt') ? (
+                  <ReceiptPage />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                canAccessRoute(rbac, 'settings') ? (
+                  <SettingsPage rbac={rbac} />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/adminSettings"
+              element={
+                canAccessRoute(rbac, 'adminSettings') ? (
+                  <AdminSettingsPage />
+                ) : (
+                  <Navigate to={`/${defaultRoute}`} replace />
+                )
+              }
+            />
+            <Route
+              path="/no-access"
+              element={
+                <div className="mx-auto max-w-md rounded-xl border border-border bg-card p-6 text-center">
+                  <h1 className="text-lg font-semibold">No Screen Permissions</h1>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    Your account has no enabled modules. Ask the shop owner to update your permissions.
+                  </p>
+                </div>
+              }
+            />
+            <Route path="*" element={<Navigate to={`/${defaultRoute}`} replace />} />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     </AppShell>
   );
 }
@@ -112,6 +215,15 @@ function AppContent({ config }: { config: ShopConfig }) {
   const [user, setUser] = useState<User | null>(null);
   const [rbac, setRbac] = useState<RBACContext>(() => resolvePermissions(null, ''));
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+
+  const syncSignedInUser = useCallback(async () => {
+    const [resolvedRbac, remoteTheme] = await Promise.all([
+      getCurrentRBAC(true),
+      loadThemeFromFirestore(),
+    ]);
+    setTheme(remoteTheme.theme);
+    setRbac(resolvedRbac);
+  }, [setTheme]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -132,24 +244,44 @@ function AppContent({ config }: { config: ShopConfig }) {
 
     initFirebase(config);
     const auth = getFirebaseAuth();
+    let cancelled = false;
 
-    return onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
       if (!nextUser) {
         clearRBACCache();
-        setRbac(resolvePermissions(null, ''));
-        setAuthReady(true);
+        if (!cancelled) {
+          setUser(null);
+          setRbac(resolvePermissions(null, ''));
+          setAuthReady(true);
+        }
         return;
       }
 
-      const [resolvedRbac, remoteTheme] = await Promise.all([
-        getCurrentRBAC(true),
-        loadThemeFromFirestore(),
-      ]);
-      setTheme(remoteTheme.theme);
-      setRbac(resolvedRbac);
-      setAuthReady(true);
+      if (!cancelled) setAuthReady(false);
+      try {
+        const [resolvedRbac, remoteTheme] = await Promise.all([
+          getCurrentRBAC(true),
+          loadThemeFromFirestore(),
+        ]);
+        if (!cancelled) {
+          setTheme(remoteTheme.theme);
+          setRbac(resolvedRbac);
+          setUser(nextUser);
+        }
+      } catch {
+        if (!cancelled) {
+          setRbac(resolvePermissions(null, nextUser.email || ''));
+          setUser(nextUser);
+        }
+      } finally {
+        if (!cancelled) setAuthReady(true);
+      }
     });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [config, setTheme]);
 
   if (!isFirebaseConfigValid(config.FIREBASE_CONFIG)) {
@@ -176,7 +308,7 @@ function AppContent({ config }: { config: ShopConfig }) {
   }
 
   if (!user) {
-    return <AuthPage />;
+    return <AuthPage onAccountBootstrapped={syncSignedInUser} />;
   }
 
   if (!rbac.role) {

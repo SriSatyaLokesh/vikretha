@@ -22,23 +22,34 @@ export function InventoryPage({ rbac }: { rbac: RBACContext }) {
 
   useEffect(() => {
     const db = getFirebaseDb();
-    return onSnapshot(collection(db, 'shops', cfg.SHOP_ID, 'inventory'), (snap) => {
-      setItems(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) } as InventoryItemRecord)));
-    });
+    return onSnapshot(
+      collection(db, 'shops', cfg.SHOP_ID, 'inventory'),
+      (snap) => {
+        setItems(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) } as InventoryItemRecord)));
+      },
+      () => {
+        toast.error('Failed to sync inventory');
+      },
+    );
   }, [cfg.SHOP_ID]);
 
   async function handleSaveItem(values: InventoryItemFormValues) {
     const db = getFirebaseDb();
-    const payload = {
+    const payload: Record<string, unknown> = {
       name: values.name,
       price: values.price,
-      purchase_price: values.purchase_price,
-      stock: values.stock,
       unit: values.unit,
       barcode: values.barcode,
-      lowStockThreshold: values.lowStockThreshold,
+      threshold: values.threshold,
       updated_at: serverTimestamp(),
     };
+    if (typeof values.stock === 'number') {
+      payload.stock = values.stock;
+    }
+    if (typeof values.purchase_price === 'number') {
+      payload.purchase_price = values.purchase_price;
+    }
+
     if (values.id) {
       await updateDoc(doc(db, 'shops', cfg.SHOP_ID, 'inventory', values.id), payload);
       toast.success(`Updated ${values.name}`);

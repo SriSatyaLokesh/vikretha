@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -29,7 +29,7 @@ function friendlyAuthError(code?: string): string {
   return (code && map[code]) || 'Authentication failed. Please check your credentials and try again.';
 }
 
-export function AuthPage() {
+export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: () => Promise<void> | void }) {
   const shopCfg = getShopConfigSync();
   const [step, setStep] = useState<AuthStep>('signin');
   const [email, setEmail] = useState('');
@@ -38,18 +38,8 @@ export function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
-  const [branding, setBranding] = useState<{ shopName?: string; receiptLogoUrl?: string; loginDesc?: string }>({});
 
-  useEffect(() => {
-    if (!shopCfg.SHOP_ID) return;
-    getDoc(doc(getFirebaseDb(), 'shops', shopCfg.SHOP_ID, 'config', 'main'))
-      .then((snap) => {
-        if (snap.exists()) setBranding(snap.data() as typeof branding);
-      })
-      .catch(() => {});
-  }, [shopCfg.SHOP_ID]);
-
-  const displayShop = branding.shopName || shopCfg.SHOP_NAME || 'Vikretha';
+  const displayShop = shopCfg.SHOP_NAME || 'Vikretha';
 
   async function handleSignIn(e: FormEvent) {
     e.preventDefault();
@@ -64,6 +54,7 @@ export function AuthPage() {
       await signInWithEmailAndPassword(getFirebaseAuth(), cleanEmail, password);
     } catch (err) {
       setError(friendlyAuthError((err as { code?: string }).code));
+    } finally {
       setLoading(false);
     }
   }
@@ -99,10 +90,12 @@ export function AuthPage() {
           accessMode: 'invite_only',
           created_at: serverTimestamp(),
         });
+        await onAccountBootstrapped?.();
         window.location.hash = '#/dashboard';
       }
     } catch (err) {
       setError(friendlyAuthError((err as { code?: string }).code));
+    } finally {
       setLoading(false);
     }
   }
@@ -129,16 +122,11 @@ export function AuthPage() {
 
   return (
     <main className="grid min-h-dvh w-full bg-background lg:grid-cols-2">
-      {/* Brand Panel */}
       <section className="hidden flex-col justify-between bg-sidebar p-10 text-sidebar-foreground lg:flex">
         <div className="flex items-center gap-3">
-          {branding.receiptLogoUrl ? (
-            <img src={branding.receiptLogoUrl} alt={displayShop} className="size-10 rounded-xl object-cover" />
-          ) : (
-            <div className="flex size-10 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground">
-              <Store className="size-5" />
-            </div>
-          )}
+          <div className="flex size-10 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground">
+            <Store className="size-5" />
+          </div>
           <span className="text-lg font-bold">{displayShop}</span>
         </div>
 
@@ -147,8 +135,7 @@ export function AuthPage() {
             Fast counter billing. Zero monthly clutter.
           </h1>
           <p className="text-base text-sidebar-muted">
-            {branding.loginDesc ||
-              'Everything your shop needs — keyboard-first POS billing, WhatsApp receipts, batch inventory, and sales insights.'}
+            Everything your shop needs — keyboard-first POS billing, WhatsApp receipts, batch inventory, and sales insights.
           </p>
           <ul className="flex flex-col gap-2.5 text-sm">
             {[
@@ -170,7 +157,6 @@ export function AuthPage() {
         <p className="text-xs text-sidebar-muted">Powered by Vikretha</p>
       </section>
 
-      {/* Form Panel */}
       <section className="flex items-center justify-center p-4 sm:p-8">
         <Card className="w-full max-w-md">
           <CardHeader>

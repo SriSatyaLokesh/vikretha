@@ -22,7 +22,9 @@ export function AdminSettingsPage() {
         setStaffRoles(data.staff_roles || {});
         setRolePermissions(data.role_permissions || {});
       })
-      .catch(() => {});
+      .catch(() => {
+        toast.error('Failed to load staff & permission settings');
+      });
   }, [cfg.SHOP_ID]);
 
   async function savePatch(patch: Partial<ShopRBACConfig>) {
@@ -38,34 +40,50 @@ export function AdminSettingsPage() {
       onAddStaff={async (email, role) => {
         const nextEmails = Array.from(new Set([...authorizedEmails, email]));
         const nextRoles = { ...staffRoles, [email]: role };
-        setAuthorizedEmails(nextEmails);
-        setStaffRoles(nextRoles);
-        await savePatch({ authorized_emails: nextEmails, staff_roles: nextRoles });
-        toast.success(`Added ${email}`);
+        try {
+          await savePatch({ authorized_emails: nextEmails, staff_roles: nextRoles });
+          setAuthorizedEmails(nextEmails);
+          setStaffRoles(nextRoles);
+          toast.success(`Added ${email}`);
+        } catch {
+          toast.error('Failed to add staff member');
+        }
       }}
       onRemoveStaff={async (email) => {
         const nextEmails = authorizedEmails.filter((e) => e !== email);
         const nextRoles = { ...staffRoles };
         delete nextRoles[email];
-        setAuthorizedEmails(nextEmails);
-        setStaffRoles(nextRoles);
-        await savePatch({ authorized_emails: nextEmails, staff_roles: nextRoles });
-        toast.success(`Removed ${email}`);
+        try {
+          await savePatch({ authorized_emails: nextEmails, staff_roles: nextRoles });
+          setAuthorizedEmails(nextEmails);
+          setStaffRoles(nextRoles);
+          toast.success(`Removed ${email}`);
+        } catch {
+          toast.error('Failed to remove staff member');
+        }
       }}
       onChangeRole={async (email, role) => {
         const nextRoles = { ...staffRoles, [email]: role };
-        setStaffRoles(nextRoles);
-        await savePatch({ staff_roles: nextRoles });
-        toast.success(`Updated role for ${email}`);
+        try {
+          await savePatch({ staff_roles: nextRoles });
+          setStaffRoles(nextRoles);
+          toast.success(`Updated role for ${email}`);
+        } catch {
+          toast.error('Failed to update role');
+        }
       }}
       onToggleRolePermission={async (role: AssignableRole, key: PermissionKey, value: boolean) => {
         const nextRolePerms = {
           ...rolePermissions,
           [role]: { ...(rolePermissions[role] || {}), [key]: value },
         };
-        setRolePermissions(nextRolePerms);
-        await savePatch({ role_permissions: nextRolePerms });
-        toast.success('Permission updated');
+        try {
+          await savePatch({ role_permissions: nextRolePerms });
+          setRolePermissions(nextRolePerms);
+          toast.success('Permission updated');
+        } catch {
+          toast.error('Failed to update permission');
+        }
       }}
     />
   );

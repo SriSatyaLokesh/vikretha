@@ -23,6 +23,7 @@ import {
 import { findCustomerByPhone, listCustomers, upsertCustomerOnSale, type CustomerRecord } from '@/lib/customers';
 import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import { can, type RBACContext } from '@/lib/rbac';
+import { getLocalDateKey } from '@/lib/utils';
 import { BillingWorkspace, type SubmitSalePayload } from '@/components/billing/BillingWorkspace';
 
 export function BillingPage({ rbac }: { rbac: RBACContext }) {
@@ -58,13 +59,13 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
 
   async function generateSaleId(): Promise<string> {
     const db = getFirebaseDb();
-    const counterRef = doc(db, 'shops', cfg.SHOP_ID, 'counters', 'sale_seq');
+    const counterRef = doc(db, 'shops', cfg.SHOP_ID, 'counters', 'sales_counter');
     return runTransaction(db, async (tx) => {
       const snap = await tx.get(counterRef);
       const next = snap.exists() ? Number(snap.data().last_seq || 0) + 1 : 1;
       if (snap.exists()) tx.update(counterRef, { last_seq: next });
       else tx.set(counterRef, { last_seq: next });
-      const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const today = getLocalDateKey().replace(/-/g, '');
       return `${today}-${String(next).padStart(4, '0')}`;
     });
   }
@@ -77,7 +78,7 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
     try {
       saleId = await generateSaleId();
     } catch {
-      const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const date = getLocalDateKey().replace(/-/g, '');
       saleId = `${date}-OFF-${Date.now().toString(36).toUpperCase()}`;
     }
 
@@ -178,7 +179,7 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
       });
     }
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalDateKey();
     batch.set(
       doc(db, 'shops', cfg.SHOP_ID, 'daily_summary', today),
       {

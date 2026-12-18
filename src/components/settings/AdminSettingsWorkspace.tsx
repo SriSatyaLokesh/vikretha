@@ -39,6 +39,7 @@ export function AdminSettingsWorkspace({
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<AssignableRole>('cashier');
   const [selectedRole, setSelectedRole] = useState<AssignableRole>('cashier');
+  const [staffErr, setStaffErr] = useState('');
 
   return (
     <div className="flex flex-col gap-6">
@@ -141,7 +142,15 @@ export function AdminSettingsWorkspace({
                 type="button"
                 onClick={() => {
                   const clean = newEmail.trim().toLowerCase();
-                  if (!clean) return;
+                  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+                    setStaffErr('Enter a valid staff email address.');
+                    return;
+                  }
+                  if (staffRoles[clean] === 'owner') {
+                    setStaffErr('Cannot overwrite the shop owner role.');
+                    return;
+                  }
+                  setStaffErr('');
                   void onAddStaff(clean, newRole);
                   setNewEmail('');
                 }}
@@ -150,6 +159,7 @@ export function AdminSettingsWorkspace({
                 Add Staff
               </Button>
             </CardContent>
+            {staffErr && <p className="px-6 pb-4 text-sm text-destructive">{staffErr}</p>}
           </Card>
 
           <div className="flex flex-col gap-2">

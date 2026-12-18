@@ -22,6 +22,18 @@ export interface DashboardWorkspaceProps {
   onOpenInventory: () => void;
 }
 
+function getStock(item: InventoryItemRecord): number {
+  if (item.hasSizes && item.sizes) {
+    return Object.values(item.sizes).reduce((s, v) => s + Number(v.stock || 0), 0);
+  }
+  return Number(item.stock ?? 0);
+}
+
+function getThreshold(item: InventoryItemRecord): number {
+  const raw = item.threshold ?? item.lowStockThreshold ?? 5;
+  return Number(raw);
+}
+
 export function DashboardWorkspace({
   todayRevenue,
   todayCount,
@@ -118,17 +130,21 @@ export function DashboardWorkspace({
             <p className="text-sm text-muted-foreground">No items are currently below their low-stock threshold.</p>
           ) : (
             <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {lowStockItems.slice(0, 9).map((item) => (
-                <li
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm"
-                >
-                  <span className="truncate font-medium">{item.name}</span>
-                  <Badge variant={Number(item.stock ?? 0) <= 0 ? 'danger' : 'warning'} className="tabular-nums">
-                    {Number(item.stock ?? 0)} {item.unit || 'pcs'}
-                  </Badge>
-                </li>
-              ))}
+              {lowStockItems.slice(0, 9).map((item) => {
+                const s = getStock(item);
+                const th = getThreshold(item);
+                return (
+                  <li
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm"
+                  >
+                    <span className="truncate font-medium">{item.name}</span>
+                    <Badge variant={s <= 0 ? 'danger' : s <= th ? 'warning' : 'success'} className="tabular-nums">
+                      {s} {item.unit || 'pcs'}
+                    </Badge>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </CardContent>

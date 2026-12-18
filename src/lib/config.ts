@@ -101,13 +101,22 @@ export function setShopConfigForTesting(cfg: Partial<ShopConfig> | null): void {
 
 export async function loadRuntimeConfig(): Promise<ShopConfig> {
   if (_runtimeConfig) return _runtimeConfig;
-  try {
-    const url = new URL('./shop.config.js', window.location.href).href;
-    const mod = (await import(/* @vite-ignore */ url)) as Partial<ShopConfig>;
-    _runtimeConfig = normalizeShopConfig(mod);
-  } catch (err) {
-    console.warn('[Vikretha] Failed to load runtime shop.config.js:', err);
-    _runtimeConfig = normalizeShopConfig(null);
+  const candidates = Array.from(
+    new Set([
+      new URL('shop.config.js', document.baseURI || window.location.href).href,
+      new URL('./shop.config.js', window.location.origin + window.location.pathname.replace(/[^/]*$/, '')).href,
+    ]),
+  );
+  for (const url of candidates) {
+    try {
+      const mod = (await import(/* @vite-ignore */ url)) as Partial<ShopConfig>;
+      _runtimeConfig = normalizeShopConfig(mod);
+      return _runtimeConfig;
+    } catch {
+      // Try next candidate
+    }
   }
+  console.warn('[Vikretha] Failed to load runtime shop.config.js');
+  _runtimeConfig = normalizeShopConfig(null);
   return _runtimeConfig;
 }
