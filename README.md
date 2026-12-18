@@ -258,18 +258,20 @@ Requires Node.js 18+. No `npm install` needed.
 
 | Layer | Choice | Notes |
 |-------|--------|-------|
-| Hosting | GitHub Pages | Free, HTTPS, CDN |
-| Frontend | Vanilla JS ES Modules | No build step, fork-and-go |
-| Styling | Custom CSS | Mobile-first, responsive |
+| Hosting | GitHub Pages / Cloudflare Pages | Free static hosting (`dist/`, `base: './'`) — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| Frontend | React 19 + TypeScript + Vite | Typed SPA with lazy route chunks (`npm run build`) |
+| Styling & UI | Tailwind CSS v4 + `shadcn/ui` (Radix) + `lucide-react` | 11 contrast-audited palettes + dark mode, `tabular-nums`, keyboard-first UX |
+| Tables & Shortcuts | `@tanstack/react-table` + `cmdk` | Sortable/filterable tables + `Ctrl/Cmd+K` command palette & POS hotkeys |
 | Database | Firebase Firestore (Spark) | 20K writes/day, offline sync |
-| Auth | Firebase Auth (Email/Password) | Per-user access control |
+| Auth | Firebase Auth (Email/Password) | Per-user RBAC & access-request flow |
 | Offline | Firestore SDK IndexedDB | Automatic write queue |
-| Receipts | Canvas 2D API | 0 KB dependency |
-| Charts | CSS Flexbox | No library |
-| Export | SheetJS via CDN | Lazy-loaded on first use |
-| WhatsApp | Web Share API + wa.me | Native + fallback |
-| PWA | Service Worker + manifest.json | Installable |
-| Routing | Hash-based (`#/route`) | Works on GitHub Pages |
+| Receipts | Canvas 2D API | Thermal receipt + Code 39 barcode, 0 KB dependency |
+| Charts | Accessible SVG AreaChart | 7-day & 30-day trends with keyboard/touch scrub |
+| Export | SheetJS (`xlsx`) | Dynamically imported only on export |
+| WhatsApp | Web Share API + `wa.me` | Native PNG share + fallback |
+| PWA | `vite-plugin-pwa` (Workbox) | Installable, caches app shell (`shop.config.js` stays `NetworkFirst`) |
+| Routing | Hash-based (`/#/route`) | Works seamlessly on GitHub Pages subpaths & Cloudflare Pages |
+| Testing | Vitest + React Testing Library + `vitest-axe` | Unit, component, RBAC, keyboard & WCAG a11y suite (`npm run test:run`) |
 
 ---
 

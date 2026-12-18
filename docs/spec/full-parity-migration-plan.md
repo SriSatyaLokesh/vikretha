@@ -11,14 +11,14 @@
 | Step | Scope | Status | Commit | Verified By |
 | :--- | :--- | :--- | :--- | :--- |
 | **Step 0** | Full module-by-module parity audit (`upstream/main` vs `src/`) & plan authoring | **Done** | — | 3 parallel research audits + `tests/components/*` check |
-| **Step 1** | Core libraries & schemas (`costing`, `customers`, `export-xlsx`, `receipt-canvas`, `rbac`) | **Done** | pushed on `feat/react-ui-ux-overhaul` | `tsc --noEmit` + unit/component tests PASS |
-| **Step 2** | Auth branding, App shell live `config/main`, `staff_profiles`, `accessMode` / Request Access & global shortcuts | **Done** | pushed on `feat/react-ui-ux-overhaul` | `tsc --noEmit` + component tests PASS |
-| **Step 3** | Billing POS full parity (`has_colors`/`variants`, `color_variant` barcode, Type/Brand filters, stepper, split Fill/Balance, cashier phone lookup, post-sale confirmation & ad-hoc inventory prompt) + Receipt Canvas Code 39 & Web Share PNG | **Done** | pushed on `feat/react-ui-ux-overhaul` | `tsc --noEmit` + component tests PASS |
-| **Step 4** | Inventory Items full parity (`brand`, `type`, `color`, `unitType`, `has_colors`/`variants`, `hasSizes`/`sizes`, Purchase/Selling GST + live margin, `batch_id` picker, multi-select Batch/Type/Brand + price filters, Restock batch logging, `ItemBatchBreakdownModal`) | **Done** | pushed on `feat/react-ui-ux-overhaul` | `tsc --noEmit` + `npm run build` + 20 test files / 74 tests PASS |
-| **Step 5** | Inventory `Stock by Batches` tab (`/inventory/batches`) & full Batch CRUD (`+ New Batch`, Quick Batch, `Edit Qty`, `+ Tag Items`, `Delete Batch` + chunked WAC recompute & `daily_summary` sync) | **Done** | pending commit | `tsc --noEmit` + 20 test files / 83 tests PASS (`batches.test.ts` 8/8, `inventory.test.tsx` 10/10) |
-| **Step 6** | Customers (`/customers/:id` profile/edit/delete/bills + directory sort/search/backfill) & Reports (`/reports/:tab` Sales + Customers + Batches tabs, 10 sorts, range/batch/date/profit filters, stats `(i)` popovers, pagination, `sales.amend` Bill Edit + Filtered Export) | **Done** | pending commit | `tsc --noEmit` + `customers-reports-parity.test.tsx` 6/6, `dashboard-reports-customers.test.tsx` 4/4 PASS |
-| **Step 7** | Dashboard (`onSnapshot` sync badge, This Week, Today Batch Cost, profit %, Monthly Report Top 5, Excel Export menu) + Settings (`/settings/:tab`, Shop/GST/Receipt/Login/AccessMode config, non-owner `settings.view` viewer) + AdminSettings (`staff_profiles`, `access_requests`, per-user overrides `Perms`, Role `Reset to Defaults`, Firestore `deleteField` fix) | **Done** | pending commit | `tsc --noEmit` + 4 targeted test files / 14 tests PASS (`settings-admin.test.tsx` 5/5, `dashboard-reports-customers.test.tsx` 4/4) |
-| **Step 8** | Full typecheck, production Vite build, Vitest + `vitest-axe` regression suite & live dev server sanity check | **Done** | pushed on `feat/react-ui-ux-overhaul` | `tsc --noEmit` + `npm run build` (`45` precache entries) + **21 test files / 93 tests PASS** |
+| **Step 1** | Core libraries & schemas (`costing`, `customers`, `export-xlsx`, `receipt-canvas`, `rbac`) | **Done** | `0187ed3` | `tsc --noEmit` + unit/component tests PASS |
+| **Step 2** | Auth branding, App shell live `config/main`, `staff_profiles`, `accessMode` / Request Access & global shortcuts | **Done** | `0187ed3` | `tsc --noEmit` + component tests PASS |
+| **Step 3** | Billing POS full parity (`has_colors`/`variants`, `color_variant` barcode, Type/Brand filters, stepper, split Fill/Balance, cashier phone lookup, post-sale confirmation & ad-hoc inventory prompt) + Receipt Canvas Code 39 & Web Share PNG | **Done** | `0187ed3` | `tsc --noEmit` + component tests PASS |
+| **Step 4** | Inventory Items full parity (`brand`, `type`, `color`, `unitType`, `has_colors`/`variants`, `hasSizes`/`sizes`, Purchase/Selling GST + live margin, `batch_id` picker, multi-select Batch/Type/Brand + price filters, Restock batch logging, `ItemBatchBreakdownModal`) | **Done** | `0187ed3` | `tsc --noEmit` + `npm run build` + 20 test files / 74 tests PASS |
+| **Step 5** | Inventory `Stock by Batches` tab (`/inventory/batches`) & full Batch CRUD (`+ New Batch`, Quick Batch, `Edit Qty`, `+ Tag Items`, `Delete Batch` + chunked WAC recompute & `daily_summary` sync) | **Done** | `05f0eff` | `tsc --noEmit` + 20 test files / 83 tests PASS (`batches.test.ts` 8/8, `inventory.test.tsx` 10/10) |
+| **Step 6** | Customers (`/customers/:id` profile/edit/delete/bills + directory sort/search/backfill) & Reports (`/reports/:tab` Sales + Customers + Batches tabs, 10 sorts, range/batch/date/profit filters, stats `(i)` popovers, pagination, `sales.amend` Bill Edit + Filtered Export) | **Done** | `05f0eff` | `tsc --noEmit` + `customers-reports-parity.test.tsx` 6/6, `dashboard-reports-customers.test.tsx` 4/4 PASS |
+| **Step 7** | Dashboard (`onSnapshot` sync badge, This Week, Today Batch Cost, profit %, Monthly Report Top 5, Excel Export menu) + Settings (`/settings/:tab`, Shop/GST/Receipt/Login/AccessMode config, non-owner `settings.view` viewer) + AdminSettings (`staff_profiles`, `access_requests`, per-user overrides `Perms`, Role `Reset to Defaults`, Firestore `deleteField` fix) | **Done** | `05f0eff` | `tsc --noEmit` + 4 targeted test files / 14 tests PASS (`settings-admin.test.tsx` 5/5, `dashboard-reports-customers.test.tsx` 4/4) |
+| **Step 8** | Full typecheck, production Vite build, Vitest + `vitest-axe` regression suite, sticky sidebar fix (`c534cec`) & live dev server sanity check | **Done** | `05f0eff`, `c534cec` | `tsc --noEmit` + `npm run build` (`45` precache entries) + **21 test files / 93 tests PASS** |
 
 ---
 
@@ -98,3 +98,45 @@
 
 ### Step 8: Final Verification Gate
 - Run `npx tsc --noEmit`, `npm run build`, `npx vitest run` (all unit + component + `vitest-axe` tests), verify `docs/spec/full-parity-migration-plan.md` is 100% Done, and confirm dev server health on port 3000.
+
+---
+
+## Reference Summary: Stack, Skills, Commits & Architecture
+
+### 1. Tech Stack Used (`package.json`)
+- **UI & Routing:** `react` (`^19.3.1`), `react-dom` (`^19.3.1`), `react-router-dom` (`^7.18.8`, `HashRouter` for static subpath portability)
+- **Build & PWA:** `vite` (`^8.4.4`, `base: './'` + custom `rootShopConfigPlugin`), `@vitejs/plugin-react` (`^6.3.1`), `typescript` (`^7.1.2`), `vite-plugin-pwa` (`^2.0.0`, Workbox `NetworkFirst` for `shop.config.js`)
+- **Styling & Design System:** `tailwindcss` (`^4.3.5`), `@tailwindcss/vite` (`^4.3.5`), `radix-ui` (`^1.9.1`), `class-variance-authority`, `clsx`, `tailwind-merge`, `lucide-react`, `sonner`, `cmdk`, `@tanstack/react-table`
+- **Backend & Export:** `firebase` (`^13.5.1` modular Auth + Firestore + IndexedDB persistence), `xlsx` (`^0.18.5`, dynamically imported only on export)
+- **Testing & A11y:** `vitest` (`^5.1.2`), `@testing-library/react`, `@testing-library/jest-dom`, `@testing-library/user-event`, `vitest-axe` (`^0.1.0`), `axe-core`, `jsdom`
+
+### 2. AI Skills & Engineering Rules Applied
+- **Project-local skills (`.agents/skills/`, gitignored):** `shadcn`, `impeccable`, `performance`, `seo`
+- **Global skills & rules:** `react-best-practices`, `accessibility`, `security-review`, `tdd`, `verification-before-completion`, `.gemini/rules/keyboard-accessibility.md`
+
+### 3. Commit History (`upstream/feat/react-ui-ux-overhaul`)
+| Commit | Summary |
+| :--- | :--- |
+| `c2b3afe` | Scaffold React 19 + Vite + Tailwind v4 + runtime `shop.config.js` + typed domain core (`config`, `firebase`, `rbac`, `costing`, `customers`) |
+| `5cb1685` | Cashier-grade 11-palette contrast-calibrated theme system + `shadcn/ui` primitives |
+| `65a493f` | Keyboard shortcuts, `DirtyGuardDialog`, responsive `AppShell`, `AuthPage`, `DataTable`, and `AreaChart` |
+| `3b0ec11` | Initial Billing POS, Canvas Receipt, and Inventory screens |
+| `2708145` | Initial Dashboard, Customers, Reports, Settings, AdminSettings, and App router |
+| `1fba031` | Whole-branch security, RBAC, POS validation, and docs fixes |
+| `a355d2d` | Authenticated `App` integration test |
+| `0187ed3` | Parity Steps 1–4 (`costing`/`customers`/`export`/`receipt-canvas` upgrades, live `shop-context`, `staff_profiles`, `request_access`, `Billing` variants/colors/split/cashier lookup/confirmation, `Receipt` Code 39/Web Share, `Inventory` fields/variants/GST/filters/restock batch logging) |
+| `05f0eff` | Parity Steps 5–8 (`StockByBatchesTab` + `BatchModals`, `CustomerDetailView` + directory upgrades, `Reports` Sales/Customers/Batches tabs + filters + `(i)` popovers + `sales.amend`, `Dashboard` `onSnapshot`/Batch Cost/Monthly Report/Excel dropdown, `Settings` + `AdminSettings` GST/Branding/AccessMode/`staff_profiles`/`access_requests`/Per-user overrides/Role reset) |
+| `c534cec` | Fix persistent sticky left sidebar (`sticky top-0 h-dvh`) + internal `<nav>` scroll in `AppShell.tsx` |
+
+### 4. Key Source & Test Directories
+- **Core Libraries (`src/lib/`):** `config.ts`, `firebase.ts`, `rbac.ts`, `costing.ts`, `batches.ts`, `customers.ts`, `themes.ts`, `shortcuts.ts`, `shop-context.tsx`, `receipt-canvas.ts`, `export-xlsx.ts`, `utils.ts`
+- **Pages (`src/pages/`):** `AuthPage.tsx`, `UnauthorizedPage.tsx`, `DashboardPage.tsx`, `BillingPage.tsx`, `ReceiptPage.tsx`, `InventoryPage.tsx`, `CustomersPage.tsx`, `ReportsPage.tsx`, `SettingsPage.tsx`, `AdminSettingsPage.tsx`
+- **Feature Components (`src/components/`):** `ui/` (17 primitives), `theme/`, `layout/` (`AppShell`, `CommandPalette`, `ShortcutHelpDialog`), `common/` (`DataTable`, `DirtyGuardDialog`, `EmptyState`, `SetupRequired`, `StatCard`), `charts/` (`AreaChart`), `billing/` (`BillingWorkspace`, `VariantPickerDialog`, `SaleConfirmationView`, `SaveAdhocPromptDialog`), `receipt/` (`ReceiptView`), `inventory/` (`InventoryWorkspace`, `ItemFormDialog`, `ItemBatchBreakdownDialog`, `QuickBatchDialog`, `StockByBatchesTab`, `BatchModals`), `customers/` (`CustomersWorkspace`, `CustomerDetailView`), `reports/` (`ReportsWorkspace`, `SaleDetailSheet`, `ReportsCustomersTab`, `ReportsBatchesTab`, `InfoPopoverButton`, `report-helpers`), `dashboard/` (`DashboardWorkspace`), `settings/` (`SettingsWorkspace`, `AdminSettingsWorkspace`, `StaffAndRbacSection`, `UserOverridesDialog`, `settings-firestore`)
+- **Automated Tests (`tests/`):** `unit/` (`batches`, `build-output`, `config`, `costing`, `customers`, `export-receipt`, `rbac`, `theme-contrast`) + `components/` (`app-authenticated`, `app-integration`, `billing-pos`, `customers-reports-parity`, `dashboard-reports-customers`, `data-table-chart`, `inventory`, `keyboard-guards`, `receipt`, `security-and-regressions`, `settings-admin`, `shell-routing`, `ui-a11y`) — **21 files / 93 tests passing**.
+
+### 5. Optional Follow-Ups (Not Blocking Feature Parity)
+1. Live browser click-through QA against real Firestore data on `http://localhost:3000/`.
+2. Optional Playwright E2E + Lighthouse CI setup (`tests/e2e/`, `@playwright/test`, `@lhci/cli`).
+3. Optional cleanup of legacy root Vanilla JS files (`app.js`, `modules/`, `lib/`, `styles/`, `sw.js`, `manifest.json`, `icons/`) prior to merging to `main` (already excluded from Vite `dist/`).
+4. Push `feat/react-ui-ux-overhaul` to `origin` (`puneethkanna/sumukha`) / open PR to `main`, and switch GitHub Pages source to **GitHub Actions** (or connect Cloudflare Pages).
+

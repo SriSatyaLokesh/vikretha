@@ -27,7 +27,7 @@ Vikretha builds into a pure static bundle (`dist/`) with relative `./` asset pat
 | :--- | :--- | :--- | :--- |
 | **Repo Visibility** | Public repos free *(private repo Pages requires paid plan)* | Works free on public repos | Use Cloudflare Pages if repo is private. |
 | **GitHub Actions Minutes** | **Unlimited** (public) / **2,000 min/month** (private) | **0 deducted** (public) / **~1–2 min/deploy** (private) | 50 deploys/mo on private ≈ 2.5%–5% of quota. |
-| **Published Site Size** | **1 GB** max `dist/` | **~1.7 MB** total precache | `< 0.2%` of limit. |
+| **Published Site Size** | **1 GB** max `dist/` | **~2.0 MB** total precache (`45` entries) | `< 0.2%` of limit. |
 | **Monthly Bandwidth** | **100 GB/month** soft cap | **~150–300 KB** cold load; **~0 KB** repeat (PWA) | 10,000 cold visits/mo ≈ 1.5–3 GB. |
 
 ### Cloudflare Pages
