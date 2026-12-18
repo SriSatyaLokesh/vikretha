@@ -48,7 +48,7 @@
 
 ## 3. Completed Work (Steps 0–8 — ALL COMPLETE)
 
-> All parity migration steps (Steps 0–8) are complete and verified (`npx tsc --noEmit && npm run build && npx vitest run`: **21 test files / 93 tests PASS**, latest commit `c534cec` pushed on `upstream/feat/react-ui-ux-overhaul`). See `docs/spec/full-parity-migration-plan.md` for the full step-by-step ledger, tech stack, commit history, and optional follow-ups.
+> All parity migration steps (Steps 0–8) and post-migration UI polish fixes (cart top spacing, full-width customer phone row, and `ItemFormDialog` overflow fix) are complete and verified (`npx tsc --noEmit && npm run build && npx vitest run`: **21 test files / 93 tests PASS** on `upstream/feat/react-ui-ux-overhaul`). See `docs/spec/full-parity-migration-plan.md` for the full step-by-step ledger, tech stack, commit history, and optional follow-ups.
 
 - **Base React UI/UX Overhaul (already committed before parity push):**
   - Vite + React 19 + TypeScript + Tailwind CSS v4 + 17 `shadcn/ui` primitives + `vite-plugin-pwa`, 11 contrast-audited palettes (`src/lib/themes.ts`, `ThemeProvider.tsx`), `AppShell`, `CommandPalette`, `ShortcutHelpDialog`, `DirtyGuardDialog`, `DataTable`, `AreaChart`, plus initial pages.

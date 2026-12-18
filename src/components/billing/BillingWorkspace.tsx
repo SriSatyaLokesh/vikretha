@@ -994,7 +994,7 @@ export function BillingWorkspace({
             </div>
           </CardHeader>
 
-          <CardContent className="flex flex-col gap-4 pt-4">
+          <CardContent className="flex flex-col gap-4 pt-4 sm:pt-5">
             {cart.length === 0 ? (
               <p className="py-6 text-center text-sm text-muted-foreground">
                 Select products or scan a barcode to start billing.
@@ -1051,7 +1051,7 @@ export function BillingWorkspace({
             )}
 
             {/* Discount + Customer */}
-            <div className="grid grid-cols-1 gap-3 border-t border-border pt-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 border-t border-border pt-3">
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="billing-discount">Discount ({discMode === 'pct' ? '%' : currency})</Label>
                 <div className="flex gap-1.5">

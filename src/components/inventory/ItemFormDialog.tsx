@@ -584,7 +584,7 @@ export function ItemFormDialog({
           onOpenChange(next);
         }}
       >
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent className="sm:w-[calc(100vw-2rem)] sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editingItem ? `Edit: ${editingItem.name}` : 'Add Inventory Item'}</DialogTitle>
             <DialogDescription>
@@ -1203,10 +1203,10 @@ export function ItemFormDialog({
                               </Label>
                             </div>
                             {restockLogBatch && (
-                              <div className="flex items-center gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
                                 <select
                                   aria-label="Restock Into Batch"
-                                  className="h-9 flex-1 rounded-lg border border-input bg-card px-2.5 text-xs text-card-foreground"
+                                  className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-card px-2.5 text-xs text-card-foreground"
                                   value={restockBatchId}
                                   onChange={(e) => setRestockBatchId(e.target.value)}
                                 >
@@ -1226,6 +1226,7 @@ export function ItemFormDialog({
                                     type="button"
                                     variant="secondary"
                                     size="sm"
+                                    className="shrink-0"
                                     onClick={() => setQuickBatchTarget('restock')}
                                   >
                                     + New
@@ -1357,14 +1358,14 @@ export function ItemFormDialog({
               </div>
 
               {canManageBatches && (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <Label htmlFor="inv-batch">
                     {canViewCostPrice ? 'Purchase Batch' : 'Stock Batch'}
                   </Label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     <select
                       id="inv-batch"
-                      className="h-11 flex-1 rounded-lg border border-input bg-card px-3 text-sm text-card-foreground"
+                      className="h-11 min-w-0 flex-1 rounded-lg border border-input bg-card px-3 text-sm text-card-foreground"
                       value={batchId}
                       onChange={(e) => {
                         setBatchId(e.target.value);
@@ -1385,6 +1386,7 @@ export function ItemFormDialog({
                         type="button"
                         variant="secondary"
                         size="sm"
+                        className="shrink-0"
                         onClick={() => setQuickBatchTarget('item')}
                       >
                         + New Batch
