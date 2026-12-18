@@ -46,7 +46,9 @@
 
 ---
 
-## 3. What Is Already DONE (Steps 0–4)
+## 3. Completed Work (Steps 0–8 — ALL COMPLETE)
+
+> All parity migration steps (Steps 0–8) are complete and verified (`npx tsc --noEmit && npm run build && npx vitest run`: **21 test files / 93 tests PASS**). See `docs/spec/full-parity-migration-plan.md` for the full step-by-step ledger.
 
 - **Base React UI/UX Overhaul (already committed before parity push):**
   - Vite + React 19 + TypeScript + Tailwind CSS v4 + 17 `shadcn/ui` primitives + `vite-plugin-pwa`, 11 contrast-audited palettes (`src/lib/themes.ts`, `ThemeProvider.tsx`), `AppShell`, `CommandPalette`, `ShortcutHelpDialog`, `DirtyGuardDialog`, `DataTable`, `AreaChart`, plus initial pages.
@@ -70,7 +72,7 @@
 
 ---
 
-## 4. Exact Pending Work (Steps 5–8)
+## 4. Reference Specs for Steps 5–8 (Implemented & Verified)
 
 ### Step 5: Inventory `"Stock by Batches"` Tab & Full Batch CRUD
 **Upstream reference:** `git show upstream/main:modules/inventory.js` (lines `337–436`, `608–666`, `2357–3225`), plus `docs/spec/stock-by-batches-screen-plan.md` and `docs/spec/batch-restock-and-delete-plan.md`.

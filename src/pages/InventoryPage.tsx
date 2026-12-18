@@ -12,7 +12,14 @@ import {
 } from 'firebase/firestore';
 import { useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { appendItemsToBatch, createPurchaseBatch } from '@/lib/batches';
+import {
+  appendItemsToBatch,
+  createPurchaseBatch,
+  deletePurchaseBatch,
+  tagItemsToBatch,
+  updateBatchItemQty,
+  type BatchEntryInput,
+} from '@/lib/batches';
 import { getShopConfigSync } from '@/lib/config';
 import {
   computeWAC,
@@ -23,11 +30,14 @@ import {
 import { getFirebaseDb } from '@/lib/firebase';
 import { can, type RBACContext } from '@/lib/rbac';
 import { useShopConfig } from '@/lib/shop-context';
+import { formatCurrency } from '@/lib/utils';
+import { BatchModals } from '@/components/inventory/BatchModals';
 import {
   InventoryWorkspace,
   type InventoryItemFormValues,
   type QuickBatchResult,
 } from '@/components/inventory/InventoryWorkspace';
+import { StockByBatchesTab } from '@/components/inventory/StockByBatchesTab';
 
 function batchCreatedMillis(b: PurchaseBatchRecord): number {
   if (!b.created_at) return 0;
@@ -51,10 +61,18 @@ export function InventoryPage({ rbac }: { rbac: RBACContext }) {
   const { purchaseGstPct, sellingGstPct } = useShopConfig();
 
   const canManageBatches = can(rbac, 'batches.manage');
+  const canViewCostPrice = can(rbac, 'cost_price.view');
   const activeTab: 'items' | 'batches' = tab === 'batches' && canManageBatches ? 'batches' : 'items';
 
   const [items, setItems] = useState<InventoryItemRecord[]>([]);
   const [batches, setBatches] = useState<PurchaseBatchRecord[]>([]);
+  const [newBatchOpen, setNewBatchOpen] = useState(false);
+  const [editBatchTarget, setEditBatchTarget] = useState<{
+    batch: PurchaseBatchRecord;
+    itemIdx: number;
+  } | null>(null);
+  const [tagBatchTarget, setTagBatchTarget] = useState<PurchaseBatchRecord | null>(null);
+  const [deleteBatchTarget, setDeleteBatchTarget] = useState<PurchaseBatchRecord | null>(null);
 
   useEffect(() => {
     const db = getFirebaseDb();
@@ -333,16 +351,129 @@ export function InventoryPage({ rbac }: { rbac: RBACContext }) {
     toast.success(`Deleted ${item.name}`);
   }
 
-  const batchesPlaceholder = (
-    <div className="rounded-xl border border-border bg-card p-6 text-center">
-      <h2 className="text-base font-semibold">Stock by Batches</h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {batches.length === 0
-          ? 'No purchase batches recorded yet.'
-          : `${batches.length} batch${batches.length === 1 ? '' : 'es'} synced and ready.`}
-      </p>
-    </div>
-  );
+  async function handleCreateFullBatch({
+    date,
+    label,
+    entries,
+    skipInventoryUpdate,
+  }: {
+    date: string;
+    label: string;
+    entries: BatchEntryInput[];
+    skipInventoryUpdate: boolean;
+  }) {
+    const created = await createPurchaseBatch({
+      shopId: cfg.SHOP_ID,
+      userEmail: rbac.email,
+      date,
+      label,
+      entries,
+      inventoryItems: items,
+      skipInventoryUpdate,
+    });
+    setBatches((prev) => {
+      if (prev.some((b) => b.id === created.id)) return prev;
+      return sortBatchesNewestFirst([
+        {
+          id: created.id,
+          batch_id: created.batch_id,
+          date: created.date,
+          label: created.label,
+          status: created.status,
+          total_qty: created.totals.total_qty,
+          total_cost: created.totals.total_cost,
+          projected_revenue: created.totals.projected_revenue,
+          projected_profit: created.totals.projected_profit,
+          sold_qty: 0,
+          items: created.items,
+        },
+        ...prev,
+      ]);
+    });
+    if (entries.length > 0) {
+      toast.success(
+        canViewCostPrice
+          ? `Batch saved! Total cost: ${formatCurrency(created.totals.total_cost, cfg.CURRENCY, cfg.LOCALE)}`
+          : 'Batch saved & stock updated!',
+      );
+    } else {
+      toast.success(`Empty batch "${created.label}" created! New items will auto-select it.`);
+    }
+  }
+
+  async function handleEditBatchQty({
+    batchDoc,
+    itemIdx,
+    newQtyBought,
+    newUnitCost,
+  }: {
+    batchDoc: PurchaseBatchRecord;
+    itemIdx: number;
+    newQtyBought: number;
+    newUnitCost?: number;
+  }) {
+    await updateBatchItemQty({
+      shopId: cfg.SHOP_ID,
+      batchDoc,
+      itemIdx,
+      newQtyBought,
+      newUnitCost,
+      allBatches: batches,
+      inventoryItems: items,
+    });
+    toast.success('Batch quantity updated!');
+  }
+
+  async function handleTagItemsToBatch({
+    batchDoc,
+    entries,
+  }: {
+    batchDoc: PurchaseBatchRecord;
+    entries: BatchEntryInput[];
+  }) {
+    await tagItemsToBatch({
+      shopId: cfg.SHOP_ID,
+      batchDoc,
+      taggedEntries: entries,
+      allBatches: batches,
+      inventoryItems: items,
+    });
+    toast.success(`Tagged ${entries.length} item${entries.length === 1 ? '' : 's'} to batch!`);
+  }
+
+  async function handleDeleteBatch({
+    batchDoc,
+    deleteItems,
+  }: {
+    batchDoc: PurchaseBatchRecord;
+    deleteItems: boolean;
+  }) {
+    await deletePurchaseBatch({
+      shopId: cfg.SHOP_ID,
+      batchDoc,
+      deleteItems,
+      allBatches: batches,
+      inventoryItems: items,
+    });
+    toast.success(
+      deleteItems
+        ? 'Batch deleted and inventory updated.'
+        : 'Batch deleted and items detagged.',
+    );
+  }
+
+  const batchesContent = canManageBatches ? (
+    <StockByBatchesTab
+      batches={batches}
+      canViewCostPrice={canViewCostPrice}
+      currency={cfg.CURRENCY}
+      locale={cfg.LOCALE}
+      onOpenNewBatch={() => setNewBatchOpen(true)}
+      onEditBatchQty={(batch, itemIdx) => setEditBatchTarget({ batch, itemIdx })}
+      onTagItems={(batch) => setTagBatchTarget(batch)}
+      onDeleteBatch={(batch) => setDeleteBatchTarget(batch)}
+    />
+  ) : undefined;
 
   return (
     <div className="flex flex-col gap-4">
@@ -352,7 +483,7 @@ export function InventoryPage({ rbac }: { rbac: RBACContext }) {
         batches={batches}
         canEdit={can(rbac, 'inventory.edit')}
         canDelete={can(rbac, 'inventory.delete')}
-        canViewCostPrice={can(rbac, 'cost_price.view')}
+        canViewCostPrice={canViewCostPrice}
         canManageBatches={canManageBatches}
         currency={cfg.CURRENCY}
         locale={cfg.LOCALE}
@@ -362,12 +493,34 @@ export function InventoryPage({ rbac }: { rbac: RBACContext }) {
         onTabChange={(nextTab) => {
           navigate(nextTab === 'batches' ? '/inventory/batches' : '/inventory');
         }}
-        batchesContent={batchesPlaceholder}
+        batchesContent={batchesContent}
         onSaveItem={handleSaveItem}
         onRestockItem={handleRestock}
         onDeleteItem={handleDelete}
         onQuickCreateBatch={canManageBatches ? handleQuickCreateBatch : undefined}
+        onOpenNewBatch={canManageBatches ? () => setNewBatchOpen(true) : undefined}
       />
+      {canManageBatches && (
+        <BatchModals
+          items={items}
+          batches={batches}
+          canViewCostPrice={canViewCostPrice}
+          currency={cfg.CURRENCY}
+          locale={cfg.LOCALE}
+          newBatchOpen={newBatchOpen}
+          onNewBatchOpenChange={setNewBatchOpen}
+          onCreateBatch={handleCreateFullBatch}
+          editTarget={editBatchTarget}
+          onCloseEditTarget={() => setEditBatchTarget(null)}
+          onEditBatchQty={handleEditBatchQty}
+          tagTarget={tagBatchTarget}
+          onCloseTagTarget={() => setTagBatchTarget(null)}
+          onTagItems={handleTagItemsToBatch}
+          deleteTarget={deleteBatchTarget}
+          onCloseDeleteTarget={() => setDeleteBatchTarget(null)}
+          onDeleteBatch={handleDeleteBatch}
+        />
+      )}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { toast, Toaster } from 'sonner';
 import { isFirebaseConfigValid, type ShopConfig, type ThemeId } from '@/lib/config';
 import { applyThemeToDom, getFirebaseAuth, getFirebaseDb, initFirebase } from '@/lib/firebase';
 import {
+  can,
   canAccessRoute,
   clearRBACCache,
   getDefaultRoute,
@@ -220,7 +221,7 @@ function AuthenticatedShell({
               path="/customers"
               element={
                 <GuardedRoute allowed={canAccessRoute(rbac, 'customers')} fallbackRoute={defaultRoute}>
-                  <CustomersPage />
+                  <CustomersPage rbac={rbac} />
                 </GuardedRoute>
               }
             />
@@ -228,7 +229,7 @@ function AuthenticatedShell({
               path="/customers/:customerId"
               element={
                 <GuardedRoute allowed={canAccessRoute(rbac, 'customers')} fallbackRoute={defaultRoute}>
-                  <CustomersPage />
+                  <CustomersPage rbac={rbac} />
                 </GuardedRoute>
               }
             />
@@ -236,6 +237,14 @@ function AuthenticatedShell({
               path="/reports"
               element={
                 <GuardedRoute allowed={canAccessRoute(rbac, 'reports')} fallbackRoute={defaultRoute}>
+                  <ReportsPage rbac={rbac} />
+                </GuardedRoute>
+              }
+            />
+            <Route
+              path="/reports/customers/:customerId"
+              element={
+                <GuardedRoute allowed={can(rbac, 'customers.view')} fallbackRoute={defaultRoute}>
                   <ReportsPage rbac={rbac} />
                 </GuardedRoute>
               }

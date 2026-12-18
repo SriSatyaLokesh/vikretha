@@ -28,6 +28,21 @@ vi.mock('firebase/firestore', () => ({
   collection: vi.fn(() => ({})),
   query: vi.fn(() => ({})),
   where: vi.fn(() => ({})),
+  orderBy: vi.fn(() => ({})),
+  Timestamp: {
+    fromDate: vi.fn((d: Date) => ({ toDate: () => d })),
+  },
+  onSnapshot: vi.fn((_ref, optsOrCb, maybeCb) => {
+    const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+    if (typeof cb === 'function') {
+      cb({
+        exists: () => false,
+        data: () => ({}),
+        metadata: { hasPendingWrites: false, fromCache: false },
+      });
+    }
+    return () => {};
+  }),
   getDoc: vi.fn(async () => ({
     exists: () => true,
     data: () => ({

@@ -30,10 +30,13 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import type { BatchEntryInput } from '@/lib/batches';
 import { DataTable } from '@/components/common/DataTable';
+import { BatchModals } from './BatchModals';
 import { ItemBatchBreakdownDialog } from './ItemBatchBreakdownDialog';
 import { ItemFormDialog } from './ItemFormDialog';
 import { QuickBatchDialog } from './QuickBatchDialog';
+import { StockByBatchesTab } from './StockByBatchesTab';
 import type { InventoryItemFormValues, QuickBatchResult } from './types';
 
 export type { InventoryItemFormValues, PendingRestockPayload, QuickBatchResult } from './types';
@@ -62,6 +65,26 @@ export interface InventoryWorkspaceProps {
   onDeleteItem: (item: InventoryItemRecord) => Promise<void>;
   onQuickCreateBatch?: (input: { date: string; label: string }) => Promise<QuickBatchResult>;
   onOpenNewBatch?: () => void;
+  onCreateNewBatch?: (input: {
+    date: string;
+    label: string;
+    entries: BatchEntryInput[];
+    skipInventoryUpdate: boolean;
+  }) => Promise<void>;
+  onEditBatchQty?: (params: {
+    batchDoc: PurchaseBatchRecord;
+    itemIdx: number;
+    newQtyBought: number;
+    newUnitCost?: number;
+  }) => Promise<void>;
+  onTagItemsToBatch?: (params: {
+    batchDoc: PurchaseBatchRecord;
+    entries: BatchEntryInput[];
+  }) => Promise<void>;
+  onDeleteBatch?: (params: {
+    batchDoc: PurchaseBatchRecord;
+    deleteItems: boolean;
+  }) => Promise<void>;
 }
 
 interface FilterOption {
@@ -241,7 +264,14 @@ export function InventoryWorkspace({
   onDeleteItem,
   onQuickCreateBatch,
   onOpenNewBatch,
+  onCreateNewBatch,
+  onEditBatchQty,
+  onTagItemsToBatch,
+  onDeleteBatch,
 }: InventoryWorkspaceProps) {
+  const [internalTab, setInternalTab] = useState<'items' | 'batches'>(activeTab);
+  const currentTab = onTabChange ? activeTab : internalTab;
+
   const [search, setSearch] = useState('');
   const [sortMode, setSortMode] = useState<'name' | 'lowstock'>('name');
   const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'out'>('all');
@@ -258,6 +288,15 @@ export function InventoryWorkspace({
   // Batch breakdown & toolbar quick batch modal state
   const [breakdownTarget, setBreakdownTarget] = useState<InventoryItemRecord | null>(null);
   const [toolbarQuickBatchOpen, setToolbarQuickBatchOpen] = useState(false);
+
+  // Fallback standalone BatchModals state (used when batchesContent is not supplied)
+  const [localNewBatchOpen, setLocalNewBatchOpen] = useState(false);
+  const [localEditTarget, setLocalEditTarget] = useState<{
+    batch: PurchaseBatchRecord;
+    itemIdx: number;
+  } | null>(null);
+  const [localTagTarget, setLocalTagTarget] = useState<PurchaseBatchRecord | null>(null);
+  const [localDeleteTarget, setLocalDeleteTarget] = useState<PurchaseBatchRecord | null>(null);
 
   // Standalone Restock Modal state (only available when canEdit && canViewCostPrice)
   const [restockTarget, setRestockTarget] = useState<InventoryItemRecord | null>(null);
@@ -635,17 +674,18 @@ export function InventoryWorkspace({
             <ToggleGroupItem value="out">Out</ToggleGroupItem>
           </ToggleGroup>
 
-          {canManageBatches && (onOpenNewBatch || onQuickCreateBatch) && (
+          {canManageBatches && (onOpenNewBatch || onCreateNewBatch || onQuickCreateBatch) && (
             <Button
               type="button"
               variant="outline"
               onClick={() => {
                 if (onOpenNewBatch) onOpenNewBatch();
+                else if (onCreateNewBatch) setLocalNewBatchOpen(true);
                 else setToolbarQuickBatchOpen(true);
               }}
             >
               <Package className="size-4" />
-              New Batch
+              + New Batch
             </Button>
           )}
 
@@ -850,8 +890,12 @@ export function InventoryWorkspace({
     <div className="flex flex-col gap-4">
       {canManageBatches ? (
         <Tabs
-          value={activeTab}
-          onValueChange={(v) => onTabChange?.(v as 'items' | 'batches')}
+          value={currentTab}
+          onValueChange={(v) => {
+            const next = v as 'items' | 'batches';
+            setInternalTab(next);
+            onTabChange?.(next);
+          }}
         >
           <TabsList aria-label="Inventory sections">
             <TabsTrigger value="items">Items</TabsTrigger>
@@ -860,9 +904,20 @@ export function InventoryWorkspace({
           <TabsContent value="items">{itemsPane}</TabsContent>
           <TabsContent value="batches">
             {batchesContent || (
-              <div className="rounded-xl border border-border bg-card p-6 text-center text-sm text-muted-foreground">
-                Stock by Batches view will appear here.
-              </div>
+              <StockByBatchesTab
+                batches={batches}
+                canViewCostPrice={canViewCostPrice}
+                currency={currency}
+                locale={locale}
+                onOpenNewBatch={() => {
+                  if (onOpenNewBatch) onOpenNewBatch();
+                  else if (onCreateNewBatch) setLocalNewBatchOpen(true);
+                  else if (onQuickCreateBatch) setToolbarQuickBatchOpen(true);
+                }}
+                onEditBatchQty={(batch, itemIdx) => setLocalEditTarget({ batch, itemIdx })}
+                onTagItems={(batch) => setLocalTagTarget(batch)}
+                onDeleteBatch={(batch) => setLocalDeleteTarget(batch)}
+              />
             )}
           </TabsContent>
         </Tabs>
@@ -903,6 +958,41 @@ export function InventoryWorkspace({
           open={toolbarQuickBatchOpen}
           onOpenChange={setToolbarQuickBatchOpen}
           onCreateBatch={onQuickCreateBatch}
+        />
+      )}
+
+      {/* Standalone Batch Modals (when batchesContent is not managed externally) */}
+      {canManageBatches && !batchesContent && (
+        <BatchModals
+          items={items}
+          batches={batches}
+          canViewCostPrice={canViewCostPrice}
+          currency={currency}
+          locale={locale}
+          newBatchOpen={localNewBatchOpen}
+          onNewBatchOpenChange={setLocalNewBatchOpen}
+          onCreateBatch={async (input) => {
+            if (onCreateNewBatch) {
+              await onCreateNewBatch(input);
+            } else if (onQuickCreateBatch) {
+              await onQuickCreateBatch({ date: input.date, label: input.label });
+            }
+          }}
+          editTarget={localEditTarget}
+          onCloseEditTarget={() => setLocalEditTarget(null)}
+          onEditBatchQty={async (params) => {
+            if (onEditBatchQty) await onEditBatchQty(params);
+          }}
+          tagTarget={localTagTarget}
+          onCloseTagTarget={() => setLocalTagTarget(null)}
+          onTagItems={async (params) => {
+            if (onTagItemsToBatch) await onTagItemsToBatch(params);
+          }}
+          deleteTarget={localDeleteTarget}
+          onCloseDeleteTarget={() => setLocalDeleteTarget(null)}
+          onDeleteBatch={async (params) => {
+            if (onDeleteBatch) await onDeleteBatch(params);
+          }}
         />
       )}
 

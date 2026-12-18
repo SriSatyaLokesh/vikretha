@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils';
 
 export interface ChartPoint {
   label: string;
+  tickLabel?: string;
   value: number;
   count?: number;
   isToday?: boolean;
@@ -59,7 +60,25 @@ export function AreaChart({ data, ariaLabel, formatValue = (v) => String(v), cla
   const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${(PAD.top + CHART_H).toFixed(1)} L${pts[0].x.toFixed(1)},${(PAD.top + CHART_H).toFixed(1)} Z`;
 
   const activePoint = activeIdx !== null ? data[activeIdx] : null;
+  const activePt = activeIdx !== null ? pts[activeIdx] : null;
   const labelStride = data.length > 12 ? Math.ceil(data.length / 6) : 1;
+
+  function selectNearestFromClientX(clientX: number, svgEl: SVGSVGElement) {
+    const rect = svgEl.getBoundingClientRect();
+    if (!rect.width) return;
+    const scale = rect.width / W;
+    const touchX = (clientX - rect.left) / scale;
+    let nearest = 0;
+    let minDist = Infinity;
+    pts.forEach((p, i) => {
+      const dist = Math.abs(p.x - touchX);
+      if (dist < minDist) {
+        minDist = dist;
+        nearest = i;
+      }
+    });
+    setActiveIdx(nearest);
+  }
 
   return (
     <div className={cn('flex flex-col gap-2', className)}>
@@ -68,7 +87,9 @@ export function AreaChart({ data, ariaLabel, formatValue = (v) => String(v), cla
         <span aria-live="polite" className="tabular-nums font-semibold text-foreground">
           {activePoint
             ? `${activePoint.label}${activePoint.isToday ? ' (Today)' : ''}: ${formatValue(activePoint.value)}${
-                typeof activePoint.count === 'number' ? ` • ${activePoint.count} bills` : ''
+                typeof activePoint.count === 'number'
+                  ? ` • ${activePoint.count} ${activePoint.count === 1 ? 'bill' : 'bills'}`
+                  : ''
               }`
             : ''}
         </span>
@@ -78,7 +99,15 @@ export function AreaChart({ data, ariaLabel, formatValue = (v) => String(v), cla
         viewBox={`0 0 ${W} ${H}`}
         role="group"
         aria-label={ariaLabel}
-        className="h-40 w-full overflow-visible select-none"
+        className="h-40 w-full touch-pan-y overflow-visible select-none"
+        onTouchStart={(e) => {
+          const touch = e.touches[0];
+          if (touch) selectNearestFromClientX(touch.clientX, e.currentTarget);
+        }}
+        onTouchMove={(e) => {
+          const touch = e.touches[0];
+          if (touch) selectNearestFromClientX(touch.clientX, e.currentTarget);
+        }}
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -103,22 +132,41 @@ export function AreaChart({ data, ariaLabel, formatValue = (v) => String(v), cla
           );
         })}
 
+        {activePt && (
+          <line
+            x1={activePt.x}
+            y1={PAD.top}
+            x2={activePt.x}
+            y2={PAD.top + CHART_H}
+            stroke="var(--primary)"
+            strokeOpacity="0.35"
+            strokeDasharray="2 2"
+            strokeWidth="1.25"
+          />
+        )}
+
         <path d={areaPath} fill={`url(#${gradId})`} />
         <path d={linePath} fill="none" stroke="var(--chart-stroke)" strokeWidth="2.25" strokeLinejoin="round" />
 
         {pts.map((p, i) => {
           const d = data[i];
           const isSelected = activeIdx === i;
+          const showTick =
+            d.tickLabel !== undefined
+              ? d.tickLabel !== ''
+              : i % labelStride === 0 || i === data.length - 1 || Boolean(d.isToday);
+          const tickText = d.tickLabel !== undefined ? d.tickLabel : d.label;
+
           return (
             <g key={`${d.label}-${i}`}>
-              {(i % labelStride === 0 || i === data.length - 1 || d.isToday) && (
+              {showTick && (
                 <text
                   x={p.x}
                   y={H - 6}
                   textAnchor="middle"
                   className={cn('fill-muted-foreground text-[9px]', d.isToday && 'fill-primary font-semibold')}
                 >
-                  {d.label}
+                  {tickText}
                 </text>
               )}
               <circle
