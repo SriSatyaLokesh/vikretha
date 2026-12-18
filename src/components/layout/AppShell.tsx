@@ -219,7 +219,7 @@ export function AppShell({
       {/* Tablet Rail (sm..lg) & Desktop Sidebar (lg+) */}
       <aside
         aria-label="Primary navigation"
-        className="no-print hidden shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground sm:flex sm:w-20 lg:w-64"
+        className="no-print sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground sm:flex sm:w-20 lg:w-64"
       >
         <div className="flex h-16 items-center gap-3 border-b border-white/10 px-4">
           {logoUrl ? (
@@ -235,7 +235,7 @@ export function AppShell({
           </div>
         </div>
 
-        <nav className="flex flex-1 flex-col gap-1.5 p-3">
+        <nav className="flex flex-1 flex-col gap-1.5 overflow-y-auto p-3">
           {visibleNav.map((item) => {
             const Icon = item.icon;
             const isActive = activeRoute === item.id;
