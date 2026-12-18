@@ -1,0 +1,52 @@
+import { useEffect, useRef } from 'react';
+
+export interface HotkeyBinding {
+  key: string;
+  ctrlOrMeta?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+  allowInInput?: boolean;
+  enabled?: boolean;
+  handler: (event: KeyboardEvent) => void;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
+export function useHotkeys(bindings: HotkeyBinding[]): void {
+  const latestRef = useRef(bindings);
+  latestRef.current = bindings;
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const inInput = isEditableTarget(e.target);
+      const keyLower = e.key.toLowerCase();
+
+      for (const b of latestRef.current) {
+        if (b.enabled === false) continue;
+        if (inInput && !b.allowInInput) continue;
+
+        const wantCtrlOrMeta = Boolean(b.ctrlOrMeta);
+        const wantAlt = Boolean(b.alt);
+        const wantShift = Boolean(b.shift);
+        const hasCtrlOrMeta = e.ctrlKey || e.metaKey;
+
+        if (hasCtrlOrMeta !== wantCtrlOrMeta) continue;
+        if (e.altKey !== wantAlt) continue;
+        if (b.shift !== undefined && e.shiftKey !== wantShift) continue;
+
+        if (keyLower === b.key.toLowerCase()) {
+          e.preventDefault();
+          b.handler(e);
+          return;
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+}
