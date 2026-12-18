@@ -4,7 +4,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useHotkeys } from '@/lib/shortcuts';
 import { DirtyGuardDialog } from '@/components/common/DirtyGuardDialog';
+import { AppShell } from '@/components/layout/AppShell';
 import { CommandPalette } from '@/components/layout/CommandPalette';
+import { ThemeProvider } from '@/components/theme/ThemeProvider';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { resolvePermissions } from '@/lib/rbac';
 
@@ -79,6 +81,64 @@ function DirtyHarness({ onClosed }: { onClosed: () => void }) {
   );
 }
 
+function ShellShortcutsHarness({
+  role,
+  onNavigate,
+  onAdd,
+  onDialogSave,
+}: {
+  role: 'owner' | 'cashier';
+  onNavigate: (route: string) => void;
+  onAdd: () => void;
+  onDialogSave: () => void;
+}) {
+  const [searchValue, setSearchValue] = useState('');
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const rbac = resolvePermissions(
+    { authorized_emails: [`${role}@shop.com`], staff_roles: { [`${role}@shop.com`]: role } },
+    `${role}@shop.com`,
+  );
+
+  return (
+    <ThemeProvider>
+      <AppShell
+        rbac={rbac}
+        shopName="Sumukha Mart"
+        isOnline
+        activeRoute="inventory"
+        onNavigate={onNavigate}
+        onSignOut={vi.fn()}
+      >
+        <input
+          id="inv-search"
+          type="search"
+          aria-label="Search inventory"
+          value={searchValue}
+          onChange={(e) => setSearchValue(e.target.value)}
+        />
+        <button type="button" data-shortcut-add="true" onClick={onAdd}>
+          Add Item
+        </button>
+        <button type="button" onClick={() => setDialogOpen(true)}>
+          Open Dialog
+        </button>
+        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Quick Modal</DialogTitle>
+              <DialogDescription>Dialog shortcut test</DialogDescription>
+            </DialogHeader>
+            <input aria-label="Modal field" />
+            <button type="button" data-dialog-primary="true" onClick={onDialogSave}>
+              Save Modal
+            </button>
+          </DialogContent>
+        </Dialog>
+      </AppShell>
+    </ThemeProvider>
+  );
+}
+
 describe('Task 4: Keyboard shortcuts, dirty-form guard & command palette', () => {
   it('blocks plain / and Enter inside inputs and keeps Ctrl+Enter separate from Enter', async () => {
     const user = userEvent.setup();
@@ -137,5 +197,63 @@ describe('Task 4: Keyboard shortcuts, dirty-form guard & command palette', () =>
     expect(screen.getByPlaceholderText(/Jump to screen/i)).toBeInTheDocument();
     expect(screen.getByText('New Sale (Billing)')).toBeInTheDocument();
     expect(screen.queryByText('Settings')).not.toBeInTheDocument();
+  });
+
+  it('supports AppShell F2 search focus, Escape search clear/blur, Alt+C, Alt+N, and dialog Ctrl+Enter', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const onAdd = vi.fn();
+    const onDialogSave = vi.fn();
+
+    render(
+      <ShellShortcutsHarness
+        role="owner"
+        onNavigate={onNavigate}
+        onAdd={onAdd}
+        onDialogSave={onDialogSave}
+      />,
+    );
+
+    const searchInput = screen.getByLabelText('Search inventory') as HTMLInputElement;
+    await user.keyboard('{F2}');
+    expect(searchInput).toHaveFocus();
+
+    await user.type(searchInput, 'sugar');
+    expect(searchInput.value).toBe('sugar');
+
+    await user.keyboard('{Escape}');
+    expect(searchInput.value).toBe('');
+    expect(searchInput).not.toHaveFocus();
+
+    await user.keyboard('{Alt>}c{/Alt}');
+    expect(onNavigate).toHaveBeenCalledWith('customers');
+
+    await user.keyboard('{Alt>}n{/Alt}');
+    expect(onAdd).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Open Dialog' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.keyboard('{Control>}{Enter}{/Control}');
+    expect(onDialogSave).toHaveBeenCalledTimes(1);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('blocks Alt+C navigation when user lacks customers.view permission', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    render(
+      <ShellShortcutsHarness
+        role="cashier"
+        onNavigate={onNavigate}
+        onAdd={vi.fn()}
+        onDialogSave={vi.fn()}
+      />,
+    );
+
+    await user.keyboard('{Alt>}c{/Alt}');
+    expect(onNavigate).not.toHaveBeenCalledWith('customers');
   });
 });

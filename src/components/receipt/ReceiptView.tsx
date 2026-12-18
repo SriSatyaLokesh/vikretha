@@ -1,6 +1,10 @@
-import { useEffect, useRef } from 'react';
-import { Download, MessageCircle, Plus, Printer } from 'lucide-react';
-import { drawReceiptCanvas, normalizeIndianPhone, type ReceiptSaleRecord } from '@/lib/receipt-canvas';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Download, MessageCircle, Plus, Printer } from 'lucide-react';
+import {
+  normalizeIndianPhone,
+  renderReceiptToCanvas,
+  type ReceiptSaleRecord,
+} from '@/lib/receipt-canvas';
 import { formatCurrency } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,58 +17,214 @@ export interface ReceiptViewProps {
   currency: string;
   locale: string;
   footer?: string;
+  logoUrl?: string;
+  themeColor?: string;
+  whatsappNumber?: string;
+  homeLabel?: string;
+  onBackHome?: () => void;
   onNewSale: () => void;
 }
 
-export function ReceiptView({ sale, shopName, currency, locale, footer, onNewSale }: ReceiptViewProps) {
+function formatReceiptDate(
+  ts: ReceiptSaleRecord['timestamp'],
+  locale: string,
+): string | null {
+  if (!ts) return null;
+  let d: Date | null = null;
+  if (ts instanceof Date) d = ts;
+  else if (typeof ts.toDate === 'function') d = ts.toDate();
+  else if (typeof ts.seconds === 'number') d = new Date(ts.seconds * 1000);
+  if (!d || Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export function ReceiptView({
+  sale,
+  shopName,
+  currency,
+  locale,
+  footer,
+  logoUrl,
+  themeColor,
+  whatsappNumber,
+  homeLabel = 'Home',
+  onBackHome,
+  onNewSale,
+}: ReceiptViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    if (canvasRef.current) {
-      drawReceiptCanvas(canvasRef.current, sale, { shopName, currency, footer });
-    }
-  }, [sale, shopName, currency, footer]);
+    let active = true;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    void renderReceiptToCanvas(canvas, sale, {
+      shopName,
+      currency,
+      footer,
+      logoUrl,
+      themeColor,
+      locale,
+    }).then(() => {
+      if (!active || !canvasRef.current) return;
+      try {
+        const ctx = canvasRef.current.getContext('2d');
+        if (!ctx) return;
+        const url = canvasRef.current.toDataURL('image/png');
+        if (url && url.startsWith('data:image/')) {
+          setPreviewUrl(url);
+        }
+      } catch {
+        // Canvas preview unavailable in non-2D environments
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [sale, shopName, currency, footer, logoUrl, themeColor, locale]);
 
   function handleDownloadPng() {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob((blob) => {
+        if (blob && typeof URL.createObjectURL === 'function') {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.download = `receipt-${sale.saleId}.png`;
+          link.href = url;
+          link.click();
+          URL.revokeObjectURL?.(url);
+          return;
+        }
+        const link = document.createElement('a');
+        link.download = `receipt-${sale.saleId}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+      }, 'image/png');
+      return;
+    }
     const link = document.createElement('a');
     link.download = `receipt-${sale.saleId}.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
   }
 
-  function handleWhatsApp() {
-    const phone = normalizeIndianPhone(sale.customer_phone);
-    const lines = [
-      `*${shopName}* — Bill #${sale.saleId}`,
+  async function handleWhatsApp() {
+    const displayShopName = (shopName || '').trim() || 'Shop';
+    const message = [
+      `*${displayShopName}* — Bill #${sale.saleId}`,
       ...sale.items.map(
-        (i) => `• ${i.name} × ${i.qty} = ${formatCurrency(i.line_total ?? i.qty * i.price, currency, locale)}`,
+        (i) =>
+          `• ${i.name}${i.size_label ? ` (${i.size_label})` : ''} × ${i.qty} = ${formatCurrency(
+            i.line_total ?? i.qty * i.price,
+            currency,
+            locale,
+          )}`,
       ),
       `Total: *${formatCurrency(sale.total, currency, locale)}*`,
       footer || 'Thank you for shopping!',
     ].join('\n');
-    const base = phone ? `https://wa.me/${phone}` : 'https://wa.me/';
-    window.open(`${base}?text=${encodeURIComponent(lines)}`, '_blank', 'noopener,noreferrer');
+
+    if (sale.customer_phone) {
+      const phone =
+        normalizeIndianPhone(sale.customer_phone) || String(sale.customer_phone).replace(/\D/g, '');
+      window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    const canvas = canvasRef.current;
+    if (
+      canvas &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.canShare === 'function' &&
+      typeof navigator.share === 'function'
+    ) {
+      try {
+        const blob = await new Promise<Blob | null>((resolve) => {
+          if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob((b) => resolve(b), 'image/png');
+          } else {
+            resolve(null);
+          }
+        });
+        if (blob) {
+          const imgFile = new File([blob], `receipt-${sale.saleId}.png`, { type: 'image/png' });
+          if (navigator.canShare({ files: [imgFile] })) {
+            await navigator.share({
+              files: [imgFile],
+              title: `Receipt — ${displayShopName}`,
+              text: message,
+            });
+            return;
+          }
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
+      }
+    }
+
+    const fallbackPhone = String(whatsappNumber || '').replace(/\D/g, '');
+    const base = fallbackPhone ? `https://wa.me/${fallbackPhone}` : 'https://wa.me/';
+    window.open(`${base}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+  }
+
+  const formattedDate = formatReceiptDate(sale.timestamp, locale);
+  const splitParts: string[] = [];
+  if (sale.payment_mode === 'split' && sale.payment_split) {
+    if ((sale.payment_split.cash ?? 0) > 0) {
+      splitParts.push(`Cash ${formatCurrency(Number(sale.payment_split.cash), currency, locale)}`);
+    }
+    if ((sale.payment_split.upi ?? 0) > 0) {
+      splitParts.push(`UPI ${formatCurrency(Number(sale.payment_split.upi), currency, locale)}`);
+    }
+    if ((sale.payment_split.card ?? 0) > 0) {
+      splitParts.push(`Card ${formatCurrency(Number(sale.payment_split.card), currency, locale)}`);
+    }
   }
 
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold tracking-tight">Receipt</h1>
+        <div className="flex items-center gap-2">
+          {onBackHome && (
+            <Button type="button" variant="ghost" size="sm" onClick={onBackHome}>
+              <ArrowLeft className="size-4" />
+              Back to {homeLabel}
+            </Button>
+          )}
+          <h1 className="text-2xl font-bold tracking-tight">Receipt</h1>
+        </div>
         <Button type="button" onClick={onNewSale}>
           <Plus className="size-4" />
           New Sale
         </Button>
       </div>
 
+      {previewUrl && (
+        <div className="flex justify-center">
+          <img
+            id="receipt-img"
+            src={previewUrl}
+            alt={`Thermal receipt for bill ${sale.saleId}`}
+            className="w-full max-w-[380px] rounded-xl border border-border bg-white shadow-xs"
+          />
+        </div>
+      )}
+
       <Card>
         <CardHeader className="items-center text-center">
           <CardTitle className="text-xl">{shopName}</CardTitle>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
             <span>Bill #{sale.saleId}</span>
+            {formattedDate && <span>• {formattedDate}</span>}
             {sale.payment_mode && <Badge variant="info">{sale.payment_mode.toUpperCase()}</Badge>}
           </div>
+          {splitParts.length > 0 && (
+            <p className="tabular-nums text-xs text-muted-foreground">{splitParts.join(' · ')}</p>
+          )}
           {(sale.customer_name || sale.customer_phone) && (
             <p className="text-xs text-muted-foreground">
               {sale.customer_name || 'Customer'} {sale.customer_phone ? `• ${sale.customer_phone}` : ''}
@@ -76,11 +236,19 @@ export function ReceiptView({ sale, shopName, currency, locale, footer, onNewSal
           <Separator />
           <ul className="flex flex-col gap-2 text-sm">
             {sale.items.map((item, idx) => (
-              <li key={`${item.name}-${idx}`} className="flex items-center justify-between gap-3">
-                <span>
-                  {item.name} <span className="tabular-nums text-muted-foreground">× {item.qty}</span>
-                </span>
-                <span className="tabular-nums font-medium">
+              <li key={`${item.name}-${idx}`} className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-foreground">
+                    {item.name}{' '}
+                    <span className="tabular-nums text-xs font-normal text-muted-foreground">
+                      × {item.qty} @ {formatCurrency(item.price, currency, locale)}
+                    </span>
+                  </div>
+                  {item.size_label && (
+                    <div className="text-xs text-muted-foreground">{item.size_label}</div>
+                  )}
+                </div>
+                <span className="tabular-nums shrink-0 font-medium">
                   {formatCurrency(item.line_total ?? item.qty * item.price, currency, locale)}
                 </span>
               </li>
@@ -118,7 +286,7 @@ export function ReceiptView({ sale, shopName, currency, locale, footer, onNewSal
             <Download className="size-4" />
             Download PNG
           </Button>
-          <Button type="button" variant="checkout" onClick={handleWhatsApp}>
+          <Button type="button" variant="checkout" onClick={() => void handleWhatsApp()}>
             <MessageCircle className="size-4" />
             Share on WhatsApp
           </Button>

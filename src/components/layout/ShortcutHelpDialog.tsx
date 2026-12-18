@@ -8,11 +8,13 @@ import {
 
 const SHORTCUTS = [
   { keys: 'Ctrl / Cmd + K', desc: 'Open quick navigation command palette' },
-  { keys: '/', desc: 'Focus product or catalog search' },
+  { keys: 'F2 / /', desc: 'Focus product or catalog search' },
   { keys: 'Arrow Keys', desc: 'Move across product grid cards or table items' },
-  { keys: 'Ctrl / Cmd + Enter', desc: 'Complete sale on Billing screen' },
+  { keys: 'Ctrl / Cmd + Enter', desc: 'Submit sale or active modal primary action' },
   { keys: 'Alt + 1..6', desc: 'Jump between Dashboard, Billing, Inventory, Customers, Reports, Settings' },
-  { keys: 'Esc', desc: 'Close active popup or prompt to save dirty edits' },
+  { keys: 'Alt + C', desc: 'Jump directly to Customers' },
+  { keys: 'Alt + N / A', desc: 'Trigger page Add / Ad-hoc action when available' },
+  { keys: 'Esc', desc: 'Clear & blur search, or close active popup' },
   { keys: '?', desc: 'Open this keyboard shortcuts guide' },
 ];
 

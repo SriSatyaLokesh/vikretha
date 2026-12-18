@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { normalizeShopConfig } from '@/lib/config';
 
+const { setDocMock, serverTimestampMock } = vi.hoisted(() => ({
+  setDocMock: vi.fn(async () => undefined),
+  serverTimestampMock: vi.fn(() => 'SERVER_TIMESTAMP'),
+}));
+
 vi.mock('firebase/auth', () => ({
-  getAuth: vi.fn(() => ({ currentUser: { email: 'owner@shop.com' } })),
+  getAuth: vi.fn(() => ({ currentUser: { uid: 'uid-owner', email: 'owner@shop.com' } })),
   onAuthStateChanged: vi.fn((_auth, cb) => {
-    void cb({ email: 'owner@shop.com' });
+    void cb({ uid: 'uid-owner', email: 'owner@shop.com' });
     return () => {};
   }),
   signOut: vi.fn(),
@@ -19,7 +24,7 @@ vi.mock('firebase/firestore', () => ({
   initializeFirestore: vi.fn(() => ({})),
   persistentLocalCache: vi.fn(() => ({})),
   persistentMultipleTabManager: vi.fn(() => ({})),
-  doc: vi.fn(() => ({})),
+  doc: vi.fn((_db, ...segments: string[]) => ({ path: segments.join('/') })),
   collection: vi.fn(() => ({})),
   query: vi.fn(() => ({})),
   where: vi.fn(() => ({})),
@@ -29,15 +34,18 @@ vi.mock('firebase/firestore', () => ({
       authorized_emails: ['owner@shop.com'],
       staff_roles: { 'owner@shop.com': 'owner' },
       theme: 'gold',
+      shopName: 'Sumukha Live',
     }),
   })),
   getDocs: vi.fn(async () => ({ docs: [] })),
+  setDoc: setDocMock,
+  serverTimestamp: serverTimestampMock,
 }));
 
 import { App } from '@/App';
 
 describe('Debug: App authenticated flow', () => {
-  it('renders AppShell and DashboardPage after sign-in without crashing', async () => {
+  it('renders AppShell and DashboardPage after sign-in, upserts staff_profiles, and sets document.title', async () => {
     const cfg = normalizeShopConfig({
       FIREBASE_CONFIG: {
         apiKey: 'AIzaSyCoCUb_y1EOaZ87rS6idIsCCwsFUdXIVAY',
@@ -55,5 +63,18 @@ describe('Debug: App authenticated flow', () => {
     render(<App config={cfg} />);
 
     expect(await screen.findByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(setDocMock).toHaveBeenCalledWith(
+        { path: 'shops/shop_001/staff_profiles/owner@shop.com' },
+        {
+          uid: 'uid-owner',
+          email: 'owner@shop.com',
+          status: 'active',
+          lastLoginAt: 'SERVER_TIMESTAMP',
+        },
+        { merge: true },
+      );
+    });
+    expect(document.title).toBe('Dashboard — Sumukha Live');
   });
 });

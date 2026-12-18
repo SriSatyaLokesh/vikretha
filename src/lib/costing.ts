@@ -1,14 +1,19 @@
 export interface InventoryVariant {
   color?: string;
   size?: string;
-  barcode?: string;
+  qty?: number;
   stock?: number;
+  barcode?: string;
   price?: number;
   purchase_price?: number;
   [key: string]: unknown;
 }
 
 export interface InventorySizeEntry {
+  label?: string;
+  color?: string | null;
+  width?: string | null;
+  psi?: string | null;
   stock?: number;
   price?: number;
   purchase_price?: number;
@@ -19,8 +24,24 @@ export interface InventorySizeEntry {
 export interface InventoryItemRecord {
   id: string;
   name?: string;
+  type?: string;
+  brand?: string;
+  color?: string;
+  unit?: string;
+  unitType?: 'pieces' | 'other' | string;
   barcode?: string;
+  threshold?: number;
+  lowStockThreshold?: number;
+  batch_id?: string | null;
+  costing_method?: string;
+  selling_gst_applied?: boolean;
+  selling_gst_pct?: number;
+  selling_base_price?: number | null;
+  purchase_gst_applied?: boolean;
+  purchase_gst_pct?: number;
+  purchase_base_price?: number | null;
   has_colors?: boolean;
+  has_sizes?: boolean;
   variants?: InventoryVariant[];
   hasSizes?: boolean;
   sizes?: Record<string, InventorySizeEntry>;
@@ -39,11 +60,13 @@ export interface BarcodeLookupMatch {
 
 export interface BatchItemEntry {
   item_id?: string;
+  name?: string;
   size_key?: string | null;
   qty_bought?: number;
   qty_sold?: number;
   qty_remaining?: number;
   unit_cost?: number;
+  line_cost?: number;
   selling_price_at_purchase?: number;
   realized_revenue?: number;
   realized_profit?: number;
@@ -53,8 +76,13 @@ export interface BatchItemEntry {
 export interface PurchaseBatchRecord {
   id: string;
   batch_id?: string;
+  label?: string;
   date?: string;
   status?: 'open' | 'sold_out' | string;
+  total_qty?: number;
+  total_cost?: number;
+  projected_revenue?: number;
+  projected_profit?: number;
   sold_qty?: number;
   realized_revenue?: number;
   realized_cogs?: number;
@@ -378,4 +406,122 @@ export function allocateSaleToBatches(
   }
 
   return { allocations, updatedBatches };
+}
+
+export interface ItemBatchBreakdownRow {
+  batchId: string;
+  label: string;
+  date: string;
+  createdAt: PurchaseBatchRecord['created_at'];
+  sizeKey: string | null;
+  qtyBought: number;
+  qtySold: number;
+  qtyRemaining: number;
+  unitCost: number;
+}
+
+export interface ItemBatchBreakdown {
+  rows: ItemBatchBreakdownRow[];
+  totalBatchRemaining: number;
+  unbatchedQty: number;
+  totalStock: number;
+}
+
+/** Compute total available stock across color variants, size entries, or flat stock. */
+export function getInventoryStockTotal(item: InventoryItemRecord): number {
+  if (item.has_colors && Array.isArray(item.variants) && item.variants.length > 0) {
+    return item.variants.reduce((sum, v) => sum + Number(v.qty ?? v.stock ?? 0), 0);
+  }
+  if (item.hasSizes && item.sizes && typeof item.sizes === 'object') {
+    return Object.values(item.sizes).reduce((sum, sv) => sum + Number(sv?.stock ?? 0), 0);
+  }
+  return Number(item.stock ?? 0);
+}
+
+/** Resolve effective low-stock threshold (defaults to 5). */
+export function getInventoryThreshold(item: InventoryItemRecord): number {
+  const raw = item.threshold ?? item.lowStockThreshold ?? 5;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : 5;
+}
+
+/** Return true when an item (or any size entry for hasSizes items) is strictly below its threshold. */
+export function isInventoryLowStock(item: InventoryItemRecord): boolean {
+  const threshold = getInventoryThreshold(item);
+  if (threshold <= 0) return false;
+  if (item.hasSizes && item.sizes && typeof item.sizes === 'object') {
+    const entries = Object.values(item.sizes);
+    if (entries.length > 0) {
+      return entries.some((s) => Number(s?.stock ?? 0) < threshold);
+    }
+  }
+  return getInventoryStockTotal(item) < threshold;
+}
+
+/** Build a FIFO-ordered read-only breakdown of remaining batch quantities for an item. */
+export function getItemBatchBreakdown(
+  item: InventoryItemRecord,
+  batches: PurchaseBatchRecord[],
+): ItemBatchBreakdown {
+  const totalStock = getInventoryStockTotal(item);
+  const rows: ItemBatchBreakdownRow[] = [];
+
+  for (const b of batches || []) {
+    for (const entry of b.items || []) {
+      if (entry.item_id !== item.id) continue;
+      const qtyBought = Number(entry.qty_bought || 0);
+      const qtySold = Number(entry.qty_sold || 0);
+      const qtyRemaining = Number(
+        entry.qty_remaining != null ? entry.qty_remaining : qtyBought - qtySold,
+      );
+      if (qtyRemaining <= 0) continue;
+      rows.push({
+        batchId: b.id,
+        label: b.label || b.batch_id || b.id,
+        date: b.date || '',
+        createdAt: b.created_at ?? null,
+        sizeKey: entry.size_key || null,
+        qtyBought,
+        qtySold,
+        qtyRemaining,
+        unitCost: Number(entry.unit_cost || 0),
+      });
+    }
+  }
+
+  rows.sort((a, b) => {
+    const d = String(a.date).localeCompare(String(b.date));
+    if (d !== 0) return d;
+    const ta = a.createdAt?.toMillis
+      ? a.createdAt.toMillis()
+      : a.createdAt?.seconds
+        ? a.createdAt.seconds * 1000
+        : 0;
+    const tb = b.createdAt?.toMillis
+      ? b.createdAt.toMillis()
+      : b.createdAt?.seconds
+        ? b.createdAt.seconds * 1000
+        : 0;
+    return ta - tb;
+  });
+
+  const totalBatchRemaining = rows.reduce((s, r) => s + r.qtyRemaining, 0);
+  const unbatchedQty = Math.max(0, totalStock - totalBatchRemaining);
+  return { rows, totalBatchRemaining, unbatchedQty, totalStock };
+}
+
+/** Generate a Firestore-safe size key from label and optional color (max 40 chars). */
+export function slugifySizeKey(label: string, color?: string): string {
+  const base = String(label || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '-')
+    .substring(0, 25);
+  const cleanColor = String(color || '').trim();
+  if (!cleanColor) return base;
+  const col = cleanColor
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '-')
+    .substring(0, 20);
+  return `${base}-${col}`.substring(0, 40);
 }

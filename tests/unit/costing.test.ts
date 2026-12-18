@@ -7,8 +7,13 @@ import {
   computeBatchTotals,
   computeWAC,
   findItemByBarcode,
+  getInventoryStockTotal,
+  getInventoryThreshold,
+  getItemBatchBreakdown,
   isBarcodeDuplicate,
+  isInventoryLowStock,
   recomputeWACOnBatchRemoval,
+  slugifySizeKey,
 } from '@/lib/costing';
 
 describe('Task 2: inventory costing & FIFO batch allocation', () => {
@@ -84,5 +89,82 @@ describe('Task 2: inventory costing & FIFO batch allocation', () => {
     expect(res.allocations[1]).toMatchObject({ batch_id: 'B2', qty: 2, unit_cost: 50 });
     expect(res.updatedBatches.get('b1')?.status).toBe('sold_out');
     expect(res.updatedBatches.get('b2')?.status).toBe('open');
+  });
+
+  it('computes inventory stock total, threshold, and low-stock flags across variants and sizes', () => {
+    const colorItem = {
+      id: 'c1',
+      has_colors: true,
+      variants: [
+        { color: 'Red', qty: 3 },
+        { color: 'Blue', stock: 4 },
+      ],
+      stock: 99,
+      threshold: 8,
+    };
+    expect(getInventoryStockTotal(colorItem)).toBe(7);
+    expect(getInventoryThreshold(colorItem)).toBe(8);
+    expect(isInventoryLowStock(colorItem)).toBe(true);
+
+    const emptyVariants = { id: 'c2', has_colors: true, variants: [], stock: 12 };
+    expect(getInventoryStockTotal(emptyVariants)).toBe(12);
+    expect(getInventoryThreshold(emptyVariants)).toBe(5);
+    expect(isInventoryLowStock(emptyVariants)).toBe(false);
+
+    const sizedItem = {
+      id: 's1',
+      hasSizes: true,
+      sizes: {
+        s: { label: 'S', stock: 2 },
+        m: { label: 'M', stock: 10 },
+      },
+      lowStockThreshold: 5,
+    };
+    expect(getInventoryStockTotal(sizedItem)).toBe(12);
+    expect(isInventoryLowStock(sizedItem)).toBe(true);
+
+    const disabledThreshold = { id: 'z1', stock: 0, threshold: 0 };
+    expect(isInventoryLowStock(disabledThreshold)).toBe(false);
+  });
+
+  it('builds FIFO-sorted per-item batch breakdown with unbatched stock calculation', () => {
+    const item = { id: 'i1', stock: 12 };
+    const batches = [
+      {
+        id: 'b2',
+        label: 'Batch B',
+        date: '2026-06-10',
+        created_at: { seconds: 200 },
+        items: [{ item_id: 'i1', qty_bought: 6, qty_sold: 1, qty_remaining: 5, unit_cost: 55 }],
+      },
+      {
+        id: 'b1',
+        batch_id: 'B-001',
+        date: '2026-06-01',
+        created_at: { seconds: 100 },
+        items: [{ item_id: 'i1', qty_bought: 4, qty_sold: 0, unit_cost: 45 }],
+      },
+      {
+        id: 'b3',
+        date: '2026-06-01',
+        created_at: { seconds: 50 },
+        items: [{ item_id: 'i1', qty_bought: 2, qty_sold: 2, qty_remaining: 0, unit_cost: 40 }],
+      },
+    ];
+
+    const breakdown = getItemBatchBreakdown(item, batches);
+    expect(breakdown.rows).toHaveLength(2);
+    expect(breakdown.rows[0]).toMatchObject({ batchId: 'b1', label: 'B-001', qtyRemaining: 4, unitCost: 45 });
+    expect(breakdown.rows[1]).toMatchObject({ batchId: 'b2', label: 'Batch B', qtyRemaining: 5, unitCost: 55 });
+    expect(breakdown.totalBatchRemaining).toBe(9);
+    expect(breakdown.unbatchedQty).toBe(3);
+    expect(breakdown.totalStock).toBe(12);
+  });
+
+  it('slugifies size keys with optional color within length bounds', () => {
+    expect(slugifySizeKey('Extra Large')).toBe('extra-large');
+    expect(slugifySizeKey('12mm Pipe', 'Sky Blue')).toBe('12mm-pipe-sky-blue');
+    expect(slugifySizeKey('  M  ', '   ')).toBe('m');
+    expect(slugifySizeKey('VeryLongSizeLabelExceedingLimit', 'VeryLongColorNameExceeding').length).toBeLessThanOrEqual(40);
   });
 });

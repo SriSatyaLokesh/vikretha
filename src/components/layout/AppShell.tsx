@@ -11,13 +11,14 @@ import {
   Search,
   Settings,
   Shield,
+  Store,
   Sun,
   Users,
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { canAccessRoute, ROLE_META, type RBACContext } from '@/lib/rbac';
-import { useHotkeys } from '@/lib/shortcuts';
+import { can, canAccessRoute, ROLE_META, type RBACContext } from '@/lib/rbac';
+import { hasOpenDialog, isElementVisible, useHotkeys } from '@/lib/shortcuts';
 import { cn } from '@/lib/utils';
 import { useTheme } from '@/components/theme/ThemeProvider';
 import { Badge } from '@/components/ui/badge';
@@ -46,6 +47,53 @@ const NAV_ITEMS = [
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', shortcut: '6', icon: Settings },
 ] as const;
 
+const SEARCH_INPUT_SELECTOR =
+  '[data-search-focus="true"], #product-search, #inv-search, #rpt-search, #cust-search, input[type="search"], input[aria-label*="Search" i]';
+
+function findVisibleSearchInput(): HTMLInputElement | null {
+  if (typeof document === 'undefined') return null;
+  const candidates = Array.from(document.querySelectorAll<HTMLInputElement>(SEARCH_INPUT_SELECTOR));
+  return candidates.find((el) => !el.disabled && isElementVisible(el)) || null;
+}
+
+function isSearchInput(el: Element | null): el is HTMLInputElement {
+  if (!(el instanceof HTMLInputElement)) return false;
+  if (el.type === 'search') return true;
+  if (el.dataset.searchFocus === 'true') return true;
+  if (el.id.toLowerCase().includes('search')) return true;
+  if ((el.getAttribute('aria-label') || '').toLowerCase().includes('search')) return true;
+  if ((el.getAttribute('placeholder') || '').toLowerCase().includes('search')) return true;
+  return false;
+}
+
+function clearAndBlurSearchInput(input: HTMLInputElement): void {
+  if (input.value) {
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (nativeSetter) {
+      nativeSetter.call(input, '');
+    } else {
+      input.value = '';
+    }
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  input.blur();
+}
+
+function findVisibleShortcutAddButton(): HTMLButtonElement | null {
+  if (typeof document === 'undefined') return null;
+  const candidates = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-shortcut-add="true"]'));
+  return candidates.find((btn) => !btn.disabled && isElementVisible(btn)) || null;
+}
+
+function findDialogPrimaryButton(): HTMLButtonElement | null {
+  if (typeof document === 'undefined') return null;
+  const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]'));
+  const topDialog = dialogs[dialogs.length - 1];
+  if (!topDialog) return null;
+  const btn = topDialog.querySelector<HTMLButtonElement>('[data-dialog-primary="true"]:not([disabled])');
+  return btn && isElementVisible(btn) ? btn : null;
+}
+
 export function AppShell({
   rbac,
   shopName,
@@ -66,6 +114,14 @@ export function AppShell({
   const mobilePrimary = visibleNav.slice(0, 4);
   const mobileExtra = visibleNav.slice(4);
   const roleLabel = rbac.role ? ROLE_META[rbac.role].shortLabel : 'Staff';
+  const canViewCustomers = can(rbac, 'customers.view');
+
+  const focusPrimarySearch = () => {
+    const input = findVisibleSearchInput();
+    if (!input) return;
+    input.focus();
+    if (typeof input.select === 'function') input.select();
+  };
 
   useHotkeys([
     {
@@ -73,11 +129,80 @@ export function AppShell({
       shift: true,
       handler: () => setHelpOpen((prev) => !prev),
     },
+    {
+      key: 'F2',
+      shift: false,
+      when: () => Boolean(findVisibleSearchInput()),
+      handler: focusPrimarySearch,
+    },
+    {
+      key: '/',
+      shift: false,
+      when: () => Boolean(findVisibleSearchInput()),
+      handler: focusPrimarySearch,
+    },
+    {
+      key: 'Escape',
+      allowInInput: true,
+      when: () => !hasOpenDialog() && isSearchInput(document.activeElement),
+      handler: () => {
+        if (isSearchInput(document.activeElement)) {
+          clearAndBlurSearchInput(document.activeElement);
+        }
+      },
+    },
+    {
+      key: 'Enter',
+      ctrlOrMeta: true,
+      allowInInput: true,
+      allowInDialog: true,
+      when: () => hasOpenDialog() && Boolean(findDialogPrimaryButton()),
+      handler: () => {
+        findDialogPrimaryButton()?.click();
+      },
+    },
+    {
+      key: 'c',
+      code: 'KeyC',
+      alt: true,
+      allowInInput: true,
+      enabled: canViewCustomers,
+      handler: () => onNavigate('customers'),
+    },
+    {
+      key: 'n',
+      code: 'KeyN',
+      alt: true,
+      allowInInput: true,
+      when: () => Boolean(findVisibleShortcutAddButton()),
+      handler: () => findVisibleShortcutAddButton()?.click(),
+    },
+    {
+      key: 'a',
+      code: 'KeyA',
+      alt: true,
+      allowInInput: true,
+      when: () => Boolean(findVisibleShortcutAddButton()),
+      handler: () => findVisibleShortcutAddButton()?.click(),
+    },
     ...visibleNav.map((item) => ({
       key: item.shortcut,
       code: `Digit${item.shortcut}`,
       alt: true,
       allowInInput: true,
+      when: () => {
+        if (hasOpenDialog()) return false;
+        const idxNum = Number(item.shortcut);
+        if (
+          activeRoute === 'billing' &&
+          idxNum >= 1 &&
+          idxNum <= 5 &&
+          Boolean(document.querySelector('[data-product-card="true"]'))
+        ) {
+          return false;
+        }
+        return true;
+      },
       handler: () => onNavigate(item.id),
     })),
   ]);
@@ -101,7 +226,7 @@ export function AppShell({
             <img src={logoUrl} alt={shopName} className="size-9 shrink-0 rounded-lg object-cover" />
           ) : (
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary font-bold text-sidebar-primary-foreground">
-              {shopName.slice(0, 1).toUpperCase()}
+              <Store className="size-5" aria-hidden="true" />
             </span>
           )}
           <div className="hidden min-w-0 flex-col lg:flex">
@@ -180,6 +305,11 @@ export function AppShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border bg-card px-4 sm:h-16 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
+            {logoUrl ? (
+              <img src={logoUrl} alt="" aria-hidden="true" className="size-7 shrink-0 rounded-md object-cover sm:hidden" />
+            ) : (
+              <Store className="size-4 shrink-0 text-primary sm:hidden" aria-hidden="true" />
+            )}
             <span className="truncate text-base font-bold tracking-tight text-card-foreground sm:hidden">
               {shopName}
             </span>

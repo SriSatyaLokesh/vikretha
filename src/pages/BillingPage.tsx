@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  addDoc,
   collection,
   doc,
   FieldPath,
@@ -18,9 +19,16 @@ import {
   allocateSaleToBatches,
   calculateSaleFinancials,
   type InventoryItemRecord,
+  type InventoryVariant,
   type PurchaseBatchRecord,
 } from '@/lib/costing';
-import { findCustomerByPhone, listCustomers, upsertCustomerOnSale, type CustomerRecord } from '@/lib/customers';
+import {
+  findCustomerByPhone,
+  listCustomers,
+  lookupCustomerByPhone,
+  upsertCustomerOnSale,
+  type CustomerRecord,
+} from '@/lib/customers';
 import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import { can, type RBACContext } from '@/lib/rbac';
 import { getLocalDateKey } from '@/lib/utils';
@@ -34,6 +42,7 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
 
   const canViewCustomers = can(rbac, 'customers.view');
+  const canEditInventory = can(rbac, 'inventory.edit');
 
   useEffect(() => {
     const db = getFirebaseDb();
@@ -68,6 +77,36 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
       const today = getLocalDateKey().replace(/-/g, '');
       return `${today}-${String(next).padStart(4, '0')}`;
     });
+  }
+
+  async function handleSaveAdhocToInventory(item: { name: string; price: number; stock: number }): Promise<void> {
+    const db = getFirebaseDb();
+    await addDoc(collection(db, 'shops', cfg.SHOP_ID, 'inventory'), {
+      name: item.name,
+      price: item.price,
+      unit: 'pc',
+      stock: item.stock,
+      threshold: 5,
+      unitType: 'other',
+      hasSizes: false,
+    });
+  }
+
+  function subscribeSaleSync(saleId: string, cb: (synced: boolean) => void): () => void {
+    const db = getFirebaseDb();
+    const saleRef = doc(db, 'shops', cfg.SHOP_ID, 'sales', saleId);
+    let closed = false;
+    const unsub = onSnapshot(saleRef, { includeMetadataChanges: true }, (snap) => {
+      if (!snap.metadata.hasPendingWrites && !closed) {
+        closed = true;
+        cb(true);
+        unsub();
+      }
+    });
+    return () => {
+      closed = true;
+      unsub();
+    };
   }
 
   async function handleSubmitSale(payload: SubmitSalePayload): Promise<string> {
@@ -157,14 +196,38 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
       created_by: auth.currentUser?.email ?? null,
     });
 
+    const dirtyColorVariants = new Map<string, InventoryVariant[]>();
     for (const item of cartArr) {
       if (!item.item_id) continue;
       const invRef = doc(db, 'shops', cfg.SHOP_ID, 'inventory', item.item_id);
-      if (item.size_key) {
+      const invDoc = inventory.find((p) => p.id === item.item_id);
+
+      if (invDoc?.has_colors && Array.isArray(invDoc.variants) && item.size_key) {
+        const currentVariants =
+          dirtyColorVariants.get(item.item_id) || invDoc.variants.map((v) => ({ ...v }));
+        const matchedVariant = currentVariants.find((v) => {
+          const composite = v.size ? `${v.color}/${v.size}` : v.color;
+          return composite === item.size_key || v.color === item.size_key;
+        });
+        if (matchedVariant) {
+          const nextQty = Math.max(0, Number(matchedVariant.qty ?? matchedVariant.stock ?? 0) - item.qty);
+          matchedVariant.qty = nextQty;
+          if (matchedVariant.stock !== undefined) {
+            matchedVariant.stock = nextQty;
+          }
+          dirtyColorVariants.set(item.item_id, currentVariants);
+        }
+      } else if (item.size_key) {
         batch.update(invRef, new FieldPath('sizes', item.size_key, 'stock'), increment(-item.qty));
       } else {
         batch.update(invRef, { stock: increment(-item.qty) });
       }
+    }
+
+    for (const [itemId, nextVariants] of dirtyColorVariants.entries()) {
+      batch.update(doc(db, 'shops', cfg.SHOP_ID, 'inventory', itemId), {
+        variants: nextVariants,
+      });
     }
 
     for (const [bId, bData] of dirtyBatches.entries()) {
@@ -215,11 +278,39 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
         name: payload.customer_name || '',
         total: payload.total,
         knownCustomers: customers,
-      }).catch(() => {});
+      })
+        .then((saved) => {
+          if (!saved) return;
+          setCustomers((prev) => {
+            const existing = findCustomerByPhone(prev, payload.customer_phone);
+            if (!existing) {
+              return [
+                ...prev,
+                {
+                  id: saved.id,
+                  name: saved.name,
+                  phone: saved.phone,
+                  salesCount: 1,
+                  totalBilled: payload.total,
+                },
+              ];
+            }
+            return prev.map((c) =>
+              c.id === existing.id
+                ? {
+                    ...c,
+                    name: saved.name || c.name,
+                    salesCount: (c.salesCount || 0) + 1,
+                    totalBilled: (c.totalBilled || 0) + payload.total,
+                  }
+                : c,
+            );
+          });
+        })
+        .catch(() => {});
     }
 
     toast.success(`Sale ${saleId} completed`);
-    navigate(`/receipt/${encodeURIComponent(saleId)}`);
     return saleId;
   }
 
@@ -232,8 +323,13 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
         inventory={inventory}
         customers={customers}
         canViewCustomers={canViewCustomers}
+        canEditInventory={canEditInventory}
         currency={cfg.CURRENCY}
         locale={cfg.LOCALE}
+        onLookupCustomerByPhone={lookupCustomerByPhone}
+        onSaveAdhocToInventory={handleSaveAdhocToInventory}
+        subscribeSaleSync={subscribeSaleSync}
+        onViewReceipt={(saleId) => navigate(`/receipt/${encodeURIComponent(saleId)}`)}
         onSubmitSale={handleSubmitSale}
       />
     </div>

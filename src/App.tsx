@@ -1,17 +1,20 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { Toaster } from 'sonner';
-import { isFirebaseConfigValid, type ShopConfig } from '@/lib/config';
-import { getFirebaseAuth, initFirebase, loadThemeFromFirestore } from '@/lib/firebase';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { toast, Toaster } from 'sonner';
+import { isFirebaseConfigValid, type ShopConfig, type ThemeId } from '@/lib/config';
+import { applyThemeToDom, getFirebaseAuth, getFirebaseDb, initFirebase } from '@/lib/firebase';
 import {
   canAccessRoute,
   clearRBACCache,
-  getCurrentRBAC,
   getDefaultRoute,
+  normalizeEmail,
   resolvePermissions,
+  setCurrentRBACConfig,
   type RBACContext,
 } from '@/lib/rbac';
+import { ShopConfigProvider, useShopConfig, type ShopDocConfig } from '@/lib/shop-context';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { SetupRequired } from '@/components/common/SetupRequired';
@@ -30,6 +33,42 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ de
 const AdminSettingsPage = lazy(() =>
   import('@/pages/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage })),
 );
+
+const ROUTE_TITLES: Record<string, string> = {
+  dashboard: 'Dashboard',
+  billing: 'New Sale',
+  inventory: 'Inventory',
+  customers: 'Customers',
+  reports: 'Reports',
+  settings: 'Settings',
+  receipt: 'Receipt',
+  adminSettings: 'Admin Settings',
+};
+
+async function fetchShopConfigWithBootstrapRetry(shopId: string): Promise<ShopDocConfig | null> {
+  const configRef = doc(getFirebaseDb(), 'shops', shopId, 'config', 'main');
+  let snap = await getDoc(configRef);
+  if (!snap.exists()) {
+    // Allow first-time Create Account bootstrapShopConfig() to finish writing
+    await new Promise((r) => setTimeout(r, 700));
+    snap = await getDoc(configRef);
+  }
+  return snap.exists() ? (snap.data() as ShopDocConfig) : null;
+}
+
+function upsertStaffProfile(shopId: string, user: User, normalizedEmail: string) {
+  if (!shopId || !normalizedEmail) return;
+  setDoc(
+    doc(getFirebaseDb(), 'shops', shopId, 'staff_profiles', normalizedEmail),
+    {
+      uid: user.uid || '',
+      email: normalizedEmail,
+      status: 'active',
+      lastLoginAt: serverTimestamp(),
+    },
+    { merge: true },
+  ).catch(() => {});
+}
 
 class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
   state = { hasError: false };
@@ -61,6 +100,53 @@ function RouteLoader() {
   );
 }
 
+function GuardedRoute({
+  allowed,
+  fallbackRoute,
+  children,
+}: {
+  allowed: boolean;
+  fallbackRoute: string;
+  children: ReactNode;
+}) {
+  const location = useLocation();
+  const warnedPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!allowed && warnedPathRef.current !== location.pathname) {
+      warnedPathRef.current = location.pathname;
+      toast.warning('You do not have permission to access that page.');
+    } else if (allowed) {
+      warnedPathRef.current = null;
+    }
+  }, [allowed, location.pathname]);
+
+  if (!allowed) {
+    return <Navigate to={`/${fallbackRoute}`} replace />;
+  }
+  return <>{children}</>;
+}
+
+function TabbedGuardedRoute({
+  rbac,
+  route,
+  fallbackRoute,
+  children,
+}: {
+  rbac: RBACContext;
+  route: 'inventory' | 'reports';
+  fallbackRoute: string;
+  children: ReactNode;
+}) {
+  const { tab } = useParams<{ tab?: string }>();
+  const allowed = canAccessRoute(rbac, route, tab ?? null);
+  return (
+    <GuardedRoute allowed={allowed} fallbackRoute={fallbackRoute}>
+      {children}
+    </GuardedRoute>
+  );
+}
+
 function AuthenticatedShell({
   config,
   rbac,
@@ -74,14 +160,22 @@ function AuthenticatedShell({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { shopName, logoUrl } = useShopConfig();
   const defaultRoute = getDefaultRoute(rbac);
   const activeRoute = location.pathname.replace(/^\//, '').split('/')[0] || defaultRoute;
+  const displayShopName = shopName || config.SHOP_NAME;
+  const displayLogoUrl = logoUrl || config.LOGO_URL;
+
+  useEffect(() => {
+    const titlePrefix = ROUTE_TITLES[activeRoute];
+    document.title = titlePrefix ? `${titlePrefix} — ${displayShopName}` : displayShopName;
+  }, [activeRoute, displayShopName]);
 
   return (
     <AppShell
       rbac={rbac}
-      shopName={config.SHOP_NAME}
-      logoUrl={config.LOGO_URL}
+      shopName={displayShopName}
+      logoUrl={displayLogoUrl}
       isOnline={isOnline}
       activeRoute={activeRoute}
       onNavigate={(route) => navigate(`/${route}`)}
@@ -93,101 +187,105 @@ function AuthenticatedShell({
             <Route
               path="/dashboard"
               element={
-                canAccessRoute(rbac, 'dashboard') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'dashboard')} fallbackRoute={defaultRoute}>
                   <DashboardPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
               }
             />
             <Route
               path="/billing"
               element={
-                canAccessRoute(rbac, 'billing') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'billing')} fallbackRoute={defaultRoute}>
                   <BillingPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
               }
             />
             <Route
               path="/inventory"
               element={
-                canAccessRoute(rbac, 'inventory') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'inventory')} fallbackRoute={defaultRoute}>
                   <InventoryPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
               }
             />
             <Route
               path="/inventory/:tab"
               element={
-                canAccessRoute(rbac, 'inventory') ? (
+                <TabbedGuardedRoute rbac={rbac} route="inventory" fallbackRoute={defaultRoute}>
                   <InventoryPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </TabbedGuardedRoute>
               }
             />
             <Route
               path="/customers"
               element={
-                canAccessRoute(rbac, 'customers') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'customers')} fallbackRoute={defaultRoute}>
                   <CustomersPage />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
+              }
+            />
+            <Route
+              path="/customers/:customerId"
+              element={
+                <GuardedRoute allowed={canAccessRoute(rbac, 'customers')} fallbackRoute={defaultRoute}>
+                  <CustomersPage />
+                </GuardedRoute>
               }
             />
             <Route
               path="/reports"
               element={
-                canAccessRoute(rbac, 'reports') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'reports')} fallbackRoute={defaultRoute}>
                   <ReportsPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
               }
             />
             <Route
               path="/reports/:tab"
               element={
-                canAccessRoute(rbac, 'reports') ? (
+                <TabbedGuardedRoute rbac={rbac} route="reports" fallbackRoute={defaultRoute}>
                   <ReportsPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </TabbedGuardedRoute>
+              }
+            />
+            <Route
+              path="/receipt"
+              element={
+                <GuardedRoute allowed={canAccessRoute(rbac, 'receipt')} fallbackRoute={defaultRoute}>
+                  <ReceiptPage rbac={rbac} />
+                </GuardedRoute>
               }
             />
             <Route
               path="/receipt/:saleId"
               element={
-                canAccessRoute(rbac, 'receipt') ? (
-                  <ReceiptPage />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                <GuardedRoute allowed={canAccessRoute(rbac, 'receipt')} fallbackRoute={defaultRoute}>
+                  <ReceiptPage rbac={rbac} />
+                </GuardedRoute>
               }
             />
             <Route
               path="/settings"
               element={
-                canAccessRoute(rbac, 'settings') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'settings')} fallbackRoute={defaultRoute}>
                   <SettingsPage rbac={rbac} />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
+              }
+            />
+            <Route
+              path="/settings/:tab"
+              element={
+                <GuardedRoute allowed={canAccessRoute(rbac, 'settings')} fallbackRoute={defaultRoute}>
+                  <SettingsPage rbac={rbac} />
+                </GuardedRoute>
               }
             />
             <Route
               path="/adminSettings"
               element={
-                canAccessRoute(rbac, 'adminSettings') ? (
+                <GuardedRoute allowed={canAccessRoute(rbac, 'adminSettings')} fallbackRoute={defaultRoute}>
                   <AdminSettingsPage />
-                ) : (
-                  <Navigate to={`/${defaultRoute}`} replace />
-                )
+                </GuardedRoute>
               }
             />
             <Route
@@ -211,19 +309,38 @@ function AuthenticatedShell({
 
 function AppContent({ config }: { config: ShopConfig }) {
   const { setTheme } = useTheme();
+  const { shopName, accessMode, setShopDoc } = useShopConfig();
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [rbac, setRbac] = useState<RBACContext>(() => resolvePermissions(null, ''));
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
 
+  const applyLoadedShopDoc = useCallback(
+    (docData: ShopDocConfig | null, targetUser: User) => {
+      const normalizedEmail = normalizeEmail(targetUser.email);
+      const resolvedRbac = setCurrentRBACConfig(docData, normalizedEmail);
+      const fallbackDark = localStorage.getItem('vk_dark') === 'true';
+      const fallbackTheme = (localStorage.getItem('vk_theme') as ThemeId | null) || config.COLOR_THEME;
+      const theme = (docData?.theme as ThemeId | undefined) || fallbackTheme;
+      localStorage.setItem('vk_theme', theme);
+      applyThemeToDom(theme, fallbackDark);
+      setTheme(theme);
+      setShopDoc(docData || {});
+      setRbac(resolvedRbac);
+      if (resolvedRbac.role && normalizedEmail) {
+        upsertStaffProfile(config.SHOP_ID, targetUser, normalizedEmail);
+      }
+      return resolvedRbac;
+    },
+    [config.COLOR_THEME, config.SHOP_ID, setShopDoc, setTheme],
+  );
+
   const syncSignedInUser = useCallback(async () => {
-    const [resolvedRbac, remoteTheme] = await Promise.all([
-      getCurrentRBAC(true),
-      loadThemeFromFirestore(),
-    ]);
-    setTheme(remoteTheme.theme);
-    setRbac(resolvedRbac);
-  }, [setTheme]);
+    const authUser = getFirebaseAuth().currentUser;
+    if (!authUser) return;
+    const docData = await fetchShopConfigWithBootstrapRetry(config.SHOP_ID);
+    applyLoadedShopDoc(docData, authUser);
+  }, [applyLoadedShopDoc, config.SHOP_ID]);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -250,6 +367,7 @@ function AppContent({ config }: { config: ShopConfig }) {
       if (!nextUser) {
         clearRBACCache();
         if (!cancelled) {
+          setShopDoc({});
           setUser(null);
           setRbac(resolvePermissions(null, ''));
           setAuthReady(true);
@@ -259,17 +377,14 @@ function AppContent({ config }: { config: ShopConfig }) {
 
       if (!cancelled) setAuthReady(false);
       try {
-        const [resolvedRbac, remoteTheme] = await Promise.all([
-          getCurrentRBAC(true),
-          loadThemeFromFirestore(),
-        ]);
+        const docData = await fetchShopConfigWithBootstrapRetry(config.SHOP_ID);
         if (!cancelled) {
-          setTheme(remoteTheme.theme);
-          setRbac(resolvedRbac);
+          applyLoadedShopDoc(docData, nextUser);
           setUser(nextUser);
         }
       } catch {
         if (!cancelled) {
+          setShopDoc({});
           setRbac(resolvePermissions(null, nextUser.email || ''));
           setUser(nextUser);
         }
@@ -282,7 +397,7 @@ function AppContent({ config }: { config: ShopConfig }) {
       cancelled = true;
       unsub();
     };
-  }, [config, setTheme]);
+  }, [applyLoadedShopDoc, config, setShopDoc]);
 
   if (!isFirebaseConfigValid(config.FIREBASE_CONFIG)) {
     return <SetupRequired missingField="FIREBASE_CONFIG" />;
@@ -303,6 +418,7 @@ function AppContent({ config }: { config: ShopConfig }) {
 
   async function handleSignOut() {
     clearRBACCache();
+    setShopDoc({});
     await signOut(getFirebaseAuth());
     window.location.hash = '';
   }
@@ -312,7 +428,16 @@ function AppContent({ config }: { config: ShopConfig }) {
   }
 
   if (!rbac.role) {
-    return <UnauthorizedPage email={user.email || ''} shopName={config.SHOP_NAME} onSignOut={() => void handleSignOut()} />;
+    return (
+      <UnauthorizedPage
+        email={user.email || ''}
+        uid={user.uid || ''}
+        shopId={config.SHOP_ID}
+        shopName={shopName || config.SHOP_NAME}
+        accessMode={accessMode}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
   }
 
   return (
@@ -325,7 +450,9 @@ function AppContent({ config }: { config: ShopConfig }) {
 export function App({ config }: { config: ShopConfig }) {
   return (
     <ThemeProvider>
-      <AppContent config={config} />
+      <ShopConfigProvider staticConfig={config}>
+        <AppContent config={config} />
+      </ShopConfigProvider>
       <Toaster richColors position="top-right" />
     </ThemeProvider>
   );

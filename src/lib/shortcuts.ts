@@ -9,17 +9,32 @@ export interface HotkeyBinding {
   allowInInput?: boolean;
   allowInDialog?: boolean;
   enabled?: boolean;
+  when?: (event: KeyboardEvent) => boolean;
   handler: (event: KeyboardEvent) => void;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
-function hasOpenDialog(): boolean {
+export function hasOpenDialog(): boolean {
   return typeof document !== 'undefined' && Boolean(document.querySelector('[role="dialog"]'));
+}
+
+export function isElementVisible(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[hidden], [aria-hidden="true"]')) {
+    return false;
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function useHotkeys(bindings: HotkeyBinding[]): void {
@@ -48,6 +63,7 @@ export function useHotkeys(bindings: HotkeyBinding[]): void {
 
         const keyMatches = keyLower === b.key.toLowerCase() || (b.code ? e.code === b.code : false);
         if (keyMatches) {
+          if (b.when && !b.when(e)) continue;
           e.preventDefault();
           b.handler(e);
           return;

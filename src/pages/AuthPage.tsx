@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -8,6 +8,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Check, Store } from 'lucide-react';
 import { getShopConfigSync } from '@/lib/config';
 import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
+import type { ShopDocConfig } from '@/lib/shop-context';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,6 +16,44 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 type AuthStep = 'signin' | 'create' | 'forgot';
+
+const DEFAULT_TAGLINE = 'Fast counter billing. Zero monthly clutter.';
+const DEFAULT_DESC =
+  'Everything your shop needs — keyboard-first POS billing, WhatsApp receipts, batch inventory, and sales insights.';
+const DEFAULT_FEATURES = [
+  'Instant POS billing & WhatsApp Canvas receipts',
+  'Multi-batch inventory with low-stock alerts',
+  'Offline-first Firestore sync',
+  'Role-based access control for cashiers & staff',
+];
+
+function stripTags(value: string): string {
+  return value.replace(/<[^>]*>/g, '');
+}
+
+function renderSafeTagline(raw: string | undefined): ReactNode {
+  const cleaned = String(raw || '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .trim();
+  if (!cleaned) return DEFAULT_TAGLINE;
+
+  const tokens = cleaned.split(/(<br\s*\/?>|<span>[\s\S]*?<\/span>)/gi);
+  return tokens.map((token, idx) => {
+    if (!token) return null;
+    if (/^<br\s*\/?>$/i.test(token)) {
+      return <br key={`br-${idx}`} />;
+    }
+    const spanMatch = token.match(/^<span>([\s\S]*?)<\/span>$/i);
+    if (spanMatch) {
+      return (
+        <span key={`span-${idx}`} className="text-sidebar-primary">
+          {stripTags(spanMatch[1])}
+        </span>
+      );
+    }
+    return <Fragment key={`txt-${idx}`}>{stripTags(token)}</Fragment>;
+  });
+}
 
 function friendlyAuthError(code?: string): string {
   const map: Record<string, string> = {
@@ -25,8 +64,12 @@ function friendlyAuthError(code?: string): string {
     'auth/weak-password': 'Password must be at least 6 characters.',
     'auth/invalid-email': 'Please enter a valid email address.',
     'auth/too-many-requests': 'Too many attempts. Please wait a moment and try again.',
+    'auth/network-request-failed': 'No internet connection. Check your network.',
+    'auth/user-disabled': 'This account has been disabled. Contact the shop owner.',
   };
-  return (code && map[code]) || 'Authentication failed. Please check your credentials and try again.';
+  if (code && map[code]) return map[code];
+  if (code) return `Sign-in error (${code}). Please try again.`;
+  return 'Authentication failed. Please check your credentials and try again.';
 }
 
 export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: () => Promise<void> | void }) {
@@ -38,8 +81,39 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const [resetSent, setResetSent] = useState(false);
+  const [loginCfg, setLoginCfg] = useState<ShopDocConfig>({});
 
-  const displayShop = shopCfg.SHOP_NAME || 'Vikretha';
+  useEffect(() => {
+    if (!shopCfg.SHOP_ID) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await getDoc(doc(getFirebaseDb(), 'shops', shopCfg.SHOP_ID, 'config', 'main'));
+        if (!cancelled && snap.exists()) {
+          setLoginCfg(snap.data() as ShopDocConfig);
+        }
+      } catch {
+        // Non-blocking: fall back to static shop.config.js defaults
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [shopCfg.SHOP_ID]);
+
+  const displayShop =
+    String(loginCfg.shopName || loginCfg.shop_name || shopCfg.SHOP_NAME || 'Vikretha').trim() || 'Vikretha';
+  const logoUrl = String(loginCfg.receiptLogoUrl || '').trim();
+  const brandDesc = String(loginCfg.loginDesc || '').trim() || DEFAULT_DESC;
+  const parsedFeatures =
+    typeof loginCfg.loginFeatures === 'string'
+      ? loginCfg.loginFeatures
+          .split('\n')
+          .map((f) => f.trim())
+          .filter(Boolean)
+      : [];
+  const brandFeatures = parsedFeatures.length > 0 ? parsedFeatures : DEFAULT_FEATURES;
 
   async function handleSignIn(e: FormEvent) {
     e.preventDefault();
@@ -112,6 +186,7 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
     setInfo('');
     try {
       await sendPasswordResetEmail(getFirebaseAuth(), cleanEmail);
+      setResetSent(true);
       setInfo(`Reset link sent to ${cleanEmail}. Check your inbox and spam folder.`);
     } catch (err) {
       setError(friendlyAuthError((err as { code?: string }).code));
@@ -124,44 +199,68 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
     <main className="grid min-h-dvh w-full bg-background lg:grid-cols-2">
       <section className="hidden flex-col justify-between bg-sidebar p-10 text-sidebar-foreground lg:flex">
         <div className="flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground">
-            <Store className="size-5" />
-          </div>
+          {logoUrl ? (
+            <img src={logoUrl} alt={displayShop} className="h-10 w-auto max-w-[160px] rounded-xl object-contain" />
+          ) : (
+            <div className="flex size-10 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground">
+              <Store className="size-5" aria-hidden="true" />
+            </div>
+          )}
           <span className="text-lg font-bold">{displayShop}</span>
         </div>
 
         <div className="flex max-w-md flex-col gap-5">
-          <h1 className="text-4xl font-extrabold tracking-tight">
-            Fast counter billing. Zero monthly clutter.
-          </h1>
-          <p className="text-base text-sidebar-muted">
-            Everything your shop needs — keyboard-first POS billing, WhatsApp receipts, batch inventory, and sales insights.
-          </p>
-          <ul className="flex flex-col gap-2.5 text-sm">
-            {[
-              'Instant POS billing & WhatsApp Canvas receipts',
-              'Multi-batch inventory with low-stock alerts',
-              'Offline-first Firestore sync',
-              'Role-based access control for cashiers & staff',
-            ].map((item) => (
-              <li key={item} className="flex items-center gap-2.5">
-                <span className="inline-flex size-5 items-center justify-center rounded-full bg-sidebar-primary text-sidebar-primary-foreground">
-                  <Check className="size-3.5" />
-                </span>
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
+          {step === 'forgot' ? (
+            <>
+              <h1 className="text-4xl font-extrabold tracking-tight">
+                Run your shop <span className="text-sidebar-primary">for free.</span>
+              </h1>
+              <p className="text-base text-sidebar-muted">
+                {resetSent
+                  ? 'Check your inbox or spam folder for the reset email — you can resend it anytime.'
+                  : "Don't worry — password reset is just one email away."}
+              </p>
+            </>
+          ) : (
+            <>
+              <h1 className="text-4xl font-extrabold tracking-tight">{renderSafeTagline(loginCfg.loginTagline)}</h1>
+              <p className="text-base text-sidebar-muted">{brandDesc}</p>
+              <ul className="flex flex-col gap-2.5 text-sm">
+                {brandFeatures.map((item) => (
+                  <li key={item} className="flex items-center gap-2.5">
+                    <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-sidebar-primary text-sidebar-primary-foreground">
+                      <Check className="size-3.5" aria-hidden="true" />
+                    </span>
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
 
-        <p className="text-xs text-sidebar-muted">Powered by Vikretha</p>
+        <p className="text-xs text-sidebar-muted">
+          Powered by{' '}
+          <a
+            href="https://github.com/SriSatyaLokesh/vikretha"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline hover:text-sidebar-foreground"
+          >
+            Vikretha
+          </a>
+        </p>
       </section>
 
       <section className="flex items-center justify-center p-4 sm:p-8">
         <Card className="w-full max-w-md">
           <CardHeader>
             <div className="mb-1 flex items-center gap-2 lg:hidden">
-              <Store className="size-5 text-primary" />
+              {logoUrl ? (
+                <img src={logoUrl} alt="" aria-hidden="true" className="h-6 w-auto max-w-[100px] rounded object-contain" />
+              ) : (
+                <Store className="size-5 text-primary" aria-hidden="true" />
+              )}
               <span className="font-bold">{displayShop}</span>
             </div>
             <CardTitle className="text-2xl">
@@ -172,7 +271,9 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
                 ? `Sign in to ${displayShop}`
                 : step === 'create'
                   ? 'Set up your shop access'
-                  : 'We will email you a password reset link.'}
+                  : resetSent
+                    ? 'Reset email dispatched. Still missing it? Click Resend Email.'
+                    : 'We will email you a password reset link.'}
             </CardDescription>
           </CardHeader>
 
@@ -217,9 +318,11 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
                     type="button"
                     onClick={() => {
                       setError('');
+                      setInfo('');
+                      setResetSent(false);
                       setStep('forgot');
                     }}
-                    className="cursor-pointer font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring rounded"
+                    className="cursor-pointer rounded font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     Forgot password?
                   </button>
@@ -227,9 +330,10 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
                     type="button"
                     onClick={() => {
                       setError('');
+                      setInfo('');
                       setStep('create');
                     }}
-                    className="cursor-pointer font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring rounded"
+                    className="cursor-pointer rounded font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     Create account
                   </button>
@@ -289,7 +393,7 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
                     setError('');
                     setStep('signin');
                   }}
-                  className="cursor-pointer text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring rounded self-start"
+                  className="cursor-pointer self-start rounded text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   Back to Sign In
                 </button>
@@ -322,7 +426,7 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
                 )}
 
                 <Button type="submit" disabled={loading} className="w-full">
-                  {loading ? 'Sending...' : 'Send Reset Email'}
+                  {loading ? 'Sending...' : resetSent ? 'Resend Email' : 'Send Reset Email'}
                 </Button>
 
                 <button
@@ -330,9 +434,10 @@ export function AuthPage({ onAccountBootstrapped }: { onAccountBootstrapped?: ()
                   onClick={() => {
                     setError('');
                     setInfo('');
+                    setResetSent(false);
                     setStep('signin');
                   }}
-                  className="cursor-pointer text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring rounded self-start"
+                  className="cursor-pointer self-start rounded text-sm font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   Back to Sign In
                 </button>

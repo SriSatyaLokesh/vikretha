@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type DocumentSnapshot,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
@@ -342,11 +343,12 @@ export async function upsertCustomerOnSale({
     await setDoc(doc(customersColl(), matchedId), updates, { merge: true });
     const idxRef = phoneIndexRef(cleanPhone);
     if (idxRef) {
-      setDoc(
-        idxRef,
-        { customerId: matchedId, name: cleanName || matched?.name || '', updatedAt: serverTimestamp() },
-        { merge: true },
-      ).catch(() => {});
+      const idxPayload: Record<string, unknown> = {
+        customerId: matchedId,
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanName) idxPayload.name = cleanName;
+      setDoc(idxRef, idxPayload, { merge: true }).catch(() => {});
     }
     return { id: matchedId, name: cleanName || matched?.name || '', phone: cleanPhone };
   }
@@ -417,4 +419,209 @@ export async function getCustomerBills(
     const tb = b.data().timestamp?.seconds ?? 0;
     return tb - ta;
   });
+}
+
+export type CustomerBillLike =
+  | QueryDocumentSnapshot
+  | { data?: () => Record<string, unknown>; total?: number; timestamp?: unknown };
+
+/**
+ * Lazily persists salesCount, totalBilled, and phone index for legacy customer
+ * docs created before counters existed. Runs at most once per customer.
+ */
+export async function syncCustomerStatsFromBills(
+  cust: CustomerRecord | null | undefined,
+  bills: CustomerBillLike[],
+): Promise<{ salesCount: number; totalBilled: number } | null> {
+  if (!cust?.id || !Array.isArray(bills) || bills.length === 0) return null;
+  if (Number(cust.salesCount || 0) > 0) return null;
+
+  const readBill = (b: CustomerBillLike): Record<string, unknown> => {
+    if (b && typeof (b as QueryDocumentSnapshot).data === 'function') {
+      return ((b as QueryDocumentSnapshot).data() as Record<string, unknown>) || {};
+    }
+    return (b as Record<string, unknown>) || {};
+  };
+
+  const salesCount = bills.length;
+  const totalBilled = bills.reduce((sum, b) => sum + Number(readBill(b).total || 0), 0);
+  const latestSaleTs = readBill(bills[0]).timestamp ?? null;
+
+  const updates: Record<string, unknown> = {
+    salesCount,
+    totalBilled,
+    updatedAt: serverTimestamp(),
+  };
+  if (!cust.lastSaleAt && latestSaleTs) {
+    updates.lastSaleAt = latestSaleTs;
+  }
+
+  await setDoc(doc(customersColl(), cust.id), updates, { merge: true });
+  const idxRef = phoneIndexRef(cust.phone);
+  if (idxRef) {
+    setDoc(idxRef, { customerId: cust.id, name: cust.name || '', updatedAt: serverTimestamp() }, { merge: true }).catch(
+      () => {},
+    );
+  }
+
+  cust.salesCount = salesCount;
+  cust.totalBilled = totalBilled;
+  if (!cust.lastSaleAt && latestSaleTs) {
+    cust.lastSaleAt = latestSaleTs;
+  }
+  return { salesCount, totalBilled };
+}
+
+let _bulkBackfillChecked = false;
+
+/**
+ * One-time browser-side backfill for legacy customers guarded by
+ * `shops/{SHOP_ID}/summary/customers_backfill`.
+ */
+export async function ensureAllCustomersBackfilled(
+  customers: CustomerRecord[],
+  options: { force?: boolean } = {},
+): Promise<boolean> {
+  if ((!options.force && _bulkBackfillChecked) || !Array.isArray(customers) || customers.length === 0) {
+    return false;
+  }
+  _bulkBackfillChecked = true;
+
+  try {
+    if (typeof writeBatch !== 'function') {
+      _bulkBackfillChecked = false;
+      return false;
+    }
+
+    const db = getFirebaseDb();
+    const markerRef = doc(db, 'shops', shopId(), 'summary', 'customers_backfill');
+    const markerSnap = await getDoc(markerRef);
+    const markerData = markerSnap.exists() ? (markerSnap.data() as Record<string, unknown>) : null;
+    if (markerData?.done && Number(markerData.version || 1) >= 2) {
+      return false;
+    }
+
+    const needsSalesScan = customers.some((c) => Number(c.salesCount || 0) === 0);
+    if (!needsSalesScan) {
+      let idxBatch = writeBatch(db);
+      let idxOps = 0;
+      for (const c of customers) {
+        const digits = normalizePhoneDigits(c.phone || c.id) || normalizePhoneKey(c.phone || c.id);
+        if (!digits) continue;
+        idxBatch.set(
+          doc(db, 'shops', shopId(), 'customer_phone_index', digits),
+          {
+            customerId: c.id,
+            name: c.name || '',
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        idxOps += 1;
+        if (idxOps >= 400) {
+          await idxBatch.commit();
+          idxBatch = writeBatch(db);
+          idxOps = 0;
+        }
+      }
+      idxBatch.set(markerRef, { done: true, version: 2, backfilledAt: serverTimestamp(), count: 0 }, { merge: true });
+      await idxBatch.commit();
+      return false;
+    }
+
+    const salesSnap = await getDocs(salesColl());
+    const statsById = new Map<string, { count: number; billed: number; lastSaleAt: unknown }>();
+    const statsByDigits = new Map<string, { count: number; billed: number; lastSaleAt: unknown }>();
+
+    const tsSeconds = (ts: unknown): number => {
+      if (!ts || typeof ts !== 'object') return 0;
+      return Number((ts as { seconds?: number }).seconds ?? 0);
+    };
+
+    for (const d of salesSnap.docs) {
+      const s = (typeof d.data === 'function' ? d.data() : {}) as Record<string, unknown>;
+      const total = Number(s.total || 0);
+      const ts = s.timestamp || null;
+      if (typeof s.customer_id === 'string' && s.customer_id) {
+        const cur = statsById.get(s.customer_id) || { count: 0, billed: 0, lastSaleAt: null };
+        cur.count += 1;
+        cur.billed += total;
+        if (!cur.lastSaleAt || tsSeconds(ts) > tsSeconds(cur.lastSaleAt)) cur.lastSaleAt = ts;
+        statsById.set(s.customer_id, cur);
+      }
+      if (typeof s.customer_phone === 'string' && s.customer_phone) {
+        const digits = normalizePhoneDigits(s.customer_phone) || normalizePhoneKey(s.customer_phone);
+        if (digits) {
+          const cur = statsByDigits.get(digits) || { count: 0, billed: 0, lastSaleAt: null };
+          cur.count += 1;
+          cur.billed += total;
+          if (!cur.lastSaleAt || tsSeconds(ts) > tsSeconds(cur.lastSaleAt)) cur.lastSaleAt = ts;
+          statsByDigits.set(digits, cur);
+        }
+      }
+    }
+
+    let batch = writeBatch(db);
+    let ops = 0;
+    let updatedCount = 0;
+
+    const commitIfFull = async () => {
+      if (ops >= 400) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    };
+
+    for (const c of customers) {
+      const digits = normalizePhoneDigits(c.phone || c.id) || normalizePhoneKey(c.phone || c.id);
+      const fromId = statsById.get(c.id);
+      const fromPhone = digits ? statsByDigits.get(digits) : null;
+      const stats = fromId || fromPhone;
+
+      if (stats && (Number(c.salesCount || 0) === 0 || Number(c.totalBilled || 0) === 0)) {
+        const updates: Record<string, unknown> = {
+          salesCount: stats.count,
+          totalBilled: stats.billed,
+          updatedAt: serverTimestamp(),
+        };
+        if (!c.lastSaleAt && stats.lastSaleAt) {
+          updates.lastSaleAt = stats.lastSaleAt;
+          c.lastSaleAt = stats.lastSaleAt;
+        }
+        c.salesCount = stats.count;
+        c.totalBilled = stats.billed;
+        batch.set(doc(customersColl(), c.id), updates, { merge: true });
+        ops += 1;
+        updatedCount += 1;
+        await commitIfFull();
+      }
+
+      if (digits) {
+        batch.set(
+          doc(db, 'shops', shopId(), 'customer_phone_index', digits),
+          {
+            customerId: c.id,
+            name: c.name || '',
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        ops += 1;
+        await commitIfFull();
+      }
+    }
+
+    batch.set(
+      markerRef,
+      { done: true, version: 2, backfilledAt: serverTimestamp(), count: updatedCount },
+      { merge: true },
+    );
+    await batch.commit();
+    return updatedCount > 0;
+  } catch (err) {
+    console.warn('[Customers] Bulk backfill skipped:', err);
+    _bulkBackfillChecked = false;
+    return false;
+  }
 }
