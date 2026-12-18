@@ -43,18 +43,36 @@ export interface ShopConfig {
 }
 
 export const DEFAULT_THEME_PALETTES: ThemePalette[] = [
-  { id: 'orange', label: 'Orange', primary: '#c2410c', lightBg: '#f8fafc', darkBg: '#0f172a' },
-  { id: 'emerald', label: 'Emerald', primary: '#047857', lightBg: '#f0fdf4', darkBg: '#052e16' },
-  { id: 'sky', label: 'Sky', primary: '#0369a1', lightBg: '#f0f9ff', darkBg: '#082f49' },
-  { id: 'violet', label: 'Violet', primary: '#6d28d9', lightBg: '#f5f3ff', darkBg: '#1e1b4b' },
-  { id: 'rose', label: 'Rose', primary: '#be123c', lightBg: '#fff1f2', darkBg: '#4c0519' },
-  { id: 'slate', label: 'Slate', primary: '#334155', lightBg: '#f8fafc', darkBg: '#0f172a' },
-  { id: 'gold', label: 'Gold', primary: '#a16207', lightBg: '#fffdf0', darkBg: '#0f0c00' },
-  { id: 'trueblack', label: 'True Black', primary: '#c2410c', lightBg: '#f8fafc', darkBg: '#000000' },
-  { id: 'warm', label: 'Warm', primary: '#b45309', lightBg: '#fffdf7', darkBg: '#1a1208' },
-  { id: 'nord', label: 'Nord', primary: '#4c6a92', lightBg: '#eceff4', darkBg: '#2e3440' },
-  { id: 'sepia', label: 'Sepia', primary: '#92400e', lightBg: '#f5f0e8', darkBg: '#1a0f07' },
+  { id: 'orange', label: 'Orange', primary: '#aa4124', lightBg: '#f6f1ef', darkBg: '#161310' },
+  { id: 'emerald', label: 'Emerald', primary: '#00714c', lightBg: '#eff4f1', darkBg: '#101512' },
+  { id: 'sky', label: 'Sky', primary: '#006a93', lightBg: '#eff3f6', darkBg: '#0f1418' },
+  { id: 'violet', label: 'Violet', primary: '#674ca8', lightBg: '#f2f2f6', darkBg: '#131318' },
+  { id: 'rose', label: 'Rose', primary: '#a33854', lightBg: '#f6f1f1', darkBg: '#181212' },
+  { id: 'slate', label: 'Slate', primary: '#36414c', lightBg: '#eff3f6', darkBg: '#111417' },
+  { id: 'gold', label: 'Gold', primary: '#855c00', lightBg: '#f5f2eb', darkBg: '#15130e' },
+  { id: 'trueblack', label: 'True Black', primary: '#a6431c', lightBg: '#f1f2f4', darkBg: '#070709' },
+  { id: 'warm', label: 'Warm', primary: '#944e00', lightBg: '#f8f1e9', darkBg: '#17130d' },
+  { id: 'nord', label: 'Nord', primary: '#256691', lightBg: '#e7eef5', darkBg: '#202a32' },
+  { id: 'sepia', label: 'Sepia', primary: '#8f461f', lightBg: '#f7ebe0', darkBg: '#19120b' },
 ];
+
+/*
+ * === LEGACY DEFAULT_THEME_PALETTES BACKUP (backup/pre-theme-redesign @ 1114535) ===
+ * export const DEFAULT_THEME_PALETTES: ThemePalette[] = [
+ *   { id: 'orange', label: 'Orange', primary: '#c2410c', lightBg: '#f8fafc', darkBg: '#0f172a' },
+ *   { id: 'emerald', label: 'Emerald', primary: '#047857', lightBg: '#f0fdf4', darkBg: '#052e16' },
+ *   { id: 'sky', label: 'Sky', primary: '#0369a1', lightBg: '#f0f9ff', darkBg: '#082f49' },
+ *   { id: 'violet', label: 'Violet', primary: '#6d28d9', lightBg: '#f5f3ff', darkBg: '#1e1b4b' },
+ *   { id: 'rose', label: 'Rose', primary: '#be123c', lightBg: '#fff1f2', darkBg: '#4c0519' },
+ *   { id: 'slate', label: 'Slate', primary: '#334155', lightBg: '#f8fafc', darkBg: '#0f172a' },
+ *   { id: 'gold', label: 'Gold', primary: '#a16207', lightBg: '#fffdf0', darkBg: '#0f0c00' },
+ *   { id: 'trueblack', label: 'True Black', primary: '#c2410c', lightBg: '#f8fafc', darkBg: '#000000' },
+ *   { id: 'warm', label: 'Warm', primary: '#b45309', lightBg: '#fffdf7', darkBg: '#1a1208' },
+ *   { id: 'nord', label: 'Nord', primary: '#4c6a92', lightBg: '#eceff4', darkBg: '#2e3440' },
+ *   { id: 'sepia', label: 'Sepia', primary: '#92400e', lightBg: '#f5f0e8', darkBg: '#1a0f07' },
+ * ];
+ * Legacy THEME_COLOR fallback: '#c2410c'
+ */
 
 export function isFirebaseConfigValid(cfg: Partial<FirebaseConfig> | undefined | null): cfg is FirebaseConfig {
   if (!cfg || !cfg.apiKey || !cfg.projectId || !cfg.appId) return false;
@@ -79,7 +97,7 @@ export function normalizeShopConfig(raw: Partial<ShopConfig> | undefined | null)
     LOCALE: String(input.LOCALE || 'en-IN').trim(),
     WHATSAPP_NUMBER: String(input.WHATSAPP_NUMBER || '').trim(),
     LOGO_URL: String(input.LOGO_URL || '').trim(),
-    THEME_COLOR: String(input.THEME_COLOR || '#c2410c').trim(),
+    THEME_COLOR: String(input.THEME_COLOR || '#aa4124').trim(),
     RECEIPT_FOOTER: String(input.RECEIPT_FOOTER || '').trim(),
     COLOR_THEME: (input.COLOR_THEME || 'orange') as ThemeId,
     THEME_PALETTES:

@@ -406,7 +406,7 @@ export function NewBatchDialog({
                   <div className="text-xs text-muted-foreground">Projected Profit</div>
                   <div
                     className={`text-sm font-bold tabular-nums ${
-                      totals.projected_profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'
+                      totals.projected_profit >= 0 ? 'text-status-success-fg' : 'text-status-danger-fg'
                     }`}
                   >
                     {totals.projected_profit < 0 ? '-' : ''}

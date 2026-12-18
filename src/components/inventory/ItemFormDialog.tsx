@@ -1117,7 +1117,7 @@ export function ItemFormDialog({
                     </div>
 
                     {pendingRestock && (
-                      <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      <p className="text-xs font-medium text-status-success-fg">
                         Queued restock: +{pendingRestock.qty} @{' '}
                         {formatCurrency(pendingRestock.unit_cost, currency, locale)} → {queuedBatchLabel} (click
                         Save Item to apply)
@@ -1332,8 +1332,8 @@ export function ItemFormDialog({
               <div
                 className={
                   marginInfo.profit >= 0
-                    ? 'inline-flex self-start rounded-md bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums'
-                    : 'inline-flex self-start rounded-md bg-destructive/10 px-2.5 py-1 text-xs font-semibold text-destructive tabular-nums'
+                    ? 'inline-flex self-start rounded-md bg-status-success-bg px-2.5 py-1 text-xs font-semibold text-status-success-fg tabular-nums'
+                    : 'inline-flex self-start rounded-md bg-status-danger-bg px-2.5 py-1 text-xs font-semibold text-status-danger-fg tabular-nums'
                 }
               >
                 Margin: {marginInfo.marginPct}% (Profit:{' '}

@@ -83,6 +83,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     applyThemeToDom(theme, dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
     applyCssVars(tokens);
   }, [theme, dark, tokens]);
 

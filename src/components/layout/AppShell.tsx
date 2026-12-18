@@ -221,7 +221,7 @@ export function AppShell({
         aria-label="Primary navigation"
         className="no-print sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-border bg-sidebar text-sidebar-foreground sm:flex sm:w-20 lg:w-64"
       >
-        <div className="flex h-16 items-center gap-3 border-b border-white/10 px-4">
+        <div className="flex h-16 items-center gap-3 border-b border-border px-4">
           {logoUrl ? (
             <img src={logoUrl} alt={shopName} className="size-9 shrink-0 rounded-lg object-cover" />
           ) : (
@@ -250,12 +250,19 @@ export function AppShell({
                   'flex min-h-11 w-full cursor-pointer items-center justify-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring lg:justify-start',
                   isActive
                     ? 'bg-sidebar-primary text-sidebar-primary-foreground'
-                    : 'text-sidebar-foreground/85 hover:bg-white/10 hover:text-sidebar-foreground',
+                    : 'text-sidebar-foreground/85 hover:bg-sidebar-foreground/8 hover:text-sidebar-foreground',
                 )}
               >
                 <Icon className="size-5 shrink-0" />
                 <span className="hidden flex-1 text-left lg:inline">{item.label}</span>
-                <kbd className="hidden rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-sidebar-muted lg:inline">
+                <kbd
+                  className={cn(
+                    'hidden rounded px-1.5 py-0.5 text-[10px] font-semibold lg:inline',
+                    isActive
+                      ? 'bg-sidebar-primary-foreground/18 text-sidebar-primary-foreground'
+                      : 'bg-sidebar-foreground/10 text-sidebar-muted',
+                  )}
+                >
                   Alt+{item.shortcut}
                 </kbd>
               </button>
@@ -272,7 +279,7 @@ export function AppShell({
                 'mt-2 flex min-h-11 w-full cursor-pointer items-center justify-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring lg:justify-start',
                 activeRoute === 'adminSettings'
                   ? 'bg-sidebar-primary text-sidebar-primary-foreground'
-                  : 'text-sidebar-foreground/85 hover:bg-white/10 hover:text-sidebar-foreground',
+                  : 'text-sidebar-foreground/85 hover:bg-sidebar-foreground/8 hover:text-sidebar-foreground',
               )}
             >
               <Shield className="size-5 shrink-0" />
@@ -281,10 +288,14 @@ export function AppShell({
           )}
         </nav>
 
-        <div className="flex flex-col gap-2 border-t border-white/10 p-3">
+        <div className="flex flex-col gap-2 border-t border-border p-3">
           <div className="hidden items-center justify-between px-2 text-xs text-sidebar-muted lg:flex">
             <span className="inline-flex items-center gap-1.5">
-              {isOnline ? <Wifi className="size-3.5 text-emerald-400" /> : <WifiOff className="size-3.5 text-amber-400" />}
+              {isOnline ? (
+                <Wifi className="size-3.5 text-status-success-fg" />
+              ) : (
+                <WifiOff className="size-3.5 text-status-warning-fg" />
+              )}
               {isOnline ? 'Synced' : 'Offline queue'}
             </span>
             <span className="truncate max-w-[115px]">{rbac.email}</span>
@@ -293,7 +304,7 @@ export function AppShell({
             type="button"
             onClick={onSignOut}
             aria-label="Sign out"
-            className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-3 rounded-xl px-3 text-sm font-medium text-sidebar-foreground/85 hover:bg-white/10 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring lg:justify-start"
+            className="flex min-h-11 w-full cursor-pointer items-center justify-center gap-3 rounded-xl px-3 text-sm font-medium text-sidebar-foreground/85 hover:bg-sidebar-foreground/8 hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring lg:justify-start"
           >
             <LogOut className="size-5 shrink-0" />
             <span className="hidden lg:inline">Sign Out</span>

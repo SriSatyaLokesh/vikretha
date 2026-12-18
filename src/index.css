@@ -1,42 +1,44 @@
 @import "tailwindcss";
+@custom-variant dark (&:is([data-dark="true"] *));
 
 :root {
-  --background: #f4f6f9;
-  --foreground: #0f172a;
-  --card: #ffffff;
-  --card-foreground: #0f172a;
-  --muted: #e8edf3;
-  --muted-foreground: #475569;
-  --primary: #c2410c;
-  --primary-foreground: #ffffff;
-  --primary-soft: #fff7ed;
-  --primary-soft-fg: #9a3412;
-  --secondary: #e2e8f0;
-  --secondary-foreground: #0f172a;
-  --accent: #ffedd5;
-  --accent-foreground: #7c2d12;
-  --destructive: #b91c1c;
-  --destructive-foreground: #ffffff;
-  --border: #cbd5e1;
-  --input: #64748b;
-  --ring: #c2410c;
-  --sidebar: #0f172a;
-  --sidebar-foreground: #f1f5f9;
-  --sidebar-muted: #94a3b8;
-  --sidebar-primary: #c2410c;
-  --sidebar-primary-foreground: #ffffff;
-  --checkout: #15803d;
-  --checkout-foreground: #ffffff;
-  --status-success-bg: #dcfce7;
-  --status-success-fg: #166534;
-  --status-warning-bg: #fef3c7;
-  --status-warning-fg: #92400e;
-  --status-danger-bg: #fee2e2;
-  --status-danger-fg: #991b1b;
-  --status-info-bg: #dbeafe;
-  --status-info-fg: #1e40af;
-  --chart-stroke: #c2410c;
-  --chart-fill: #fed7aa;
+  color-scheme: light;
+  --background: #f6f1ef;
+  --foreground: #23201d;
+  --card: #fefcfa;
+  --card-foreground: #23201d;
+  --muted: #ece7e5;
+  --muted-foreground: #5c5856;
+  --primary: #aa4124;
+  --primary-foreground: #fefbfa;
+  --primary-soft: #ffe5de;
+  --primary-soft-fg: #6e2714;
+  --secondary: #e6e1de;
+  --secondary-foreground: #272321;
+  --accent: #fbe3dd;
+  --accent-foreground: #632311;
+  --destructive: #aa292e;
+  --destructive-foreground: #fefafa;
+  --border: #ddd8d5;
+  --input: #8b8784;
+  --ring: #aa4124;
+  --sidebar: #eee9e6;
+  --sidebar-foreground: #23201d;
+  --sidebar-muted: #5c5856;
+  --sidebar-primary: #aa4124;
+  --sidebar-primary-foreground: #fefbfa;
+  --checkout: #006c39;
+  --checkout-foreground: #f9fcfa;
+  --status-success-bg: #dbf3e2;
+  --status-success-fg: #004925;
+  --status-warning-bg: #fcebcd;
+  --status-warning-fg: #613500;
+  --status-danger-bg: #ffe5e3;
+  --status-danger-fg: #78161b;
+  --status-info-bg: #dceeff;
+  --status-info-fg: #00416f;
+  --chart-stroke: #aa4124;
+  --chart-fill: #ffcec0;
   --radius: 0.75rem;
 }
 
@@ -77,6 +79,8 @@
   --color-status-danger-fg: var(--status-danger-fg);
   --color-status-info-bg: var(--status-info-bg);
   --color-status-info-fg: var(--status-info-fg);
+  --color-chart-stroke: var(--chart-stroke);
+  --color-chart-fill: var(--chart-fill);
   --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-script: 'Kaushan Script', cursive;
   --radius-sm: calc(var(--radius) - 4px);
@@ -95,6 +99,8 @@
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    scrollbar-color: var(--border) transparent;
+    scrollbar-width: thin;
   }
   body {
     margin: 0;
@@ -102,6 +108,9 @@
     background-color: var(--background);
     color: var(--foreground);
     caret-color: var(--primary);
+    transition-property: background-color, color;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
   }
   ::selection {
     background-color: var(--primary-soft);
@@ -131,3 +140,46 @@
     display: none !important;
   }
 }
+
+/*
+ * === LEGACY :root DEFAULT THEME BACKUP (backup/pre-theme-redesign @ 1114535) ===
+ * :root {
+ *   --background: #f4f6f9;
+ *   --foreground: #0f172a;
+ *   --card: #ffffff;
+ *   --card-foreground: #0f172a;
+ *   --muted: #e8edf3;
+ *   --muted-foreground: #475569;
+ *   --primary: #c2410c;
+ *   --primary-foreground: #ffffff;
+ *   --primary-soft: #fff7ed;
+ *   --primary-soft-fg: #9a3412;
+ *   --secondary: #e2e8f0;
+ *   --secondary-foreground: #0f172a;
+ *   --accent: #ffedd5;
+ *   --accent-foreground: #7c2d12;
+ *   --destructive: #b91c1c;
+ *   --destructive-foreground: #ffffff;
+ *   --border: #cbd5e1;
+ *   --input: #64748b;
+ *   --ring: #c2410c;
+ *   --sidebar: #0f172a;
+ *   --sidebar-foreground: #f1f5f9;
+ *   --sidebar-muted: #94a3b8;
+ *   --sidebar-primary: #c2410c;
+ *   --sidebar-primary-foreground: #ffffff;
+ *   --checkout: #15803d;
+ *   --checkout-foreground: #ffffff;
+ *   --status-success-bg: #dcfce7;
+ *   --status-success-fg: #166534;
+ *   --status-warning-bg: #fef3c7;
+ *   --status-warning-fg: #92400e;
+ *   --status-danger-bg: #fee2e2;
+ *   --status-danger-fg: #991b1b;
+ *   --status-info-bg: #dbeafe;
+ *   --status-info-fg: #1e40af;
+ *   --chart-stroke: #c2410c;
+ *   --chart-fill: #fed7aa;
+ *   --radius: 0.75rem;
+ * }
+ */

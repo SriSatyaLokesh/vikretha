@@ -520,9 +520,12 @@ export function SettingsWorkspace({
                     >
                       <div className="flex items-center gap-2.5">
                         <span
-                          className="size-5 shrink-0 rounded-full border border-black/15"
-                          style={{ backgroundColor: preview.primary }}
-                        />
+                          className="inline-flex h-5 w-8 shrink-0 overflow-hidden rounded-full border border-border"
+                          aria-hidden="true"
+                        >
+                          <span className="h-full w-1/2" style={{ backgroundColor: preview.background }} />
+                          <span className="h-full w-1/2" style={{ backgroundColor: preview.primary }} />
+                        </span>
                         <span className="text-sm font-semibold">{p.label}</span>
                       </div>
                       {selected && <Check className="size-4 shrink-0" />}

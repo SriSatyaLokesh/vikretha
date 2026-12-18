@@ -19,7 +19,7 @@
   ```
 - **Uncommitted / Ignored Local Files to Recreate on New System:**
   1. **`shop.config.js`** (at repo root, gitignored or fork-specific): copy from `shop.config.js.template` and add your Firebase config (`FIREBASE_CONFIG`, `SHOP_ID`, `SHOP_NAME`, etc.). Root `./shop.config.js` is served dynamically in dev and copied unbundled into `dist/shop.config.js` on build.
-  2. **Project AI Skills (optional, `.agents/skills/` is gitignored):** `shadcn`, `impeccable`, `performance`, `seo` were installed locally in `.agents/skills/`. Reinstall if desired, and continue following global rules in `.gemini/rules/keyboard-accessibility.md` and `docs/spec/react-ui-ux-overhaul-plan.md`.
+  2. **Project AI Skills (optional, `.agents/skills/` is gitignored):** `shadcn`, `impeccable`, `performance`, `seo`, `better-colors`, `better-accessibility`, `oklch-skill`, `color-system`, `dark-mode-design`, `theming-system`, and `color-expert` are tracked in `skills-lock.json` (`npx skills install` restores them). Continue following global rules in `.gemini/rules/keyboard-accessibility.md`, `docs/spec/react-ui-ux-overhaul-plan.md`, and `docs/handoff-theme-redesign.md`.
 - **Verification Gate (must pass after every step):**
   ```bash
   npx tsc --noEmit && npm run build && npx vitest run

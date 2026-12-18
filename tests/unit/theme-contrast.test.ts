@@ -42,20 +42,29 @@ describe('Task 3: Cashier-grade 11-palette WCAG AA contrast audit', () => {
 
         expect(contrastRatio(t.foreground, t.background), `${ctx} fg/bg`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.cardForeground, t.card), `${ctx} cardFg/card`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.mutedForeground, t.background), `${ctx} mutedFg/bg`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.mutedForeground, t.muted), `${ctx} mutedFg/muted`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.mutedForeground, t.card), `${ctx} mutedFg/card`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.primaryForeground, t.primary), `${ctx} primaryFg/primary`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.primarySoftFg, t.primarySoft), `${ctx} primarySoftFg/primarySoft`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.secondaryForeground, t.secondary), `${ctx} secondaryFg/secondary`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.accentForeground, t.accent), `${ctx} accentFg/accent`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.destructiveForeground, t.destructive), `${ctx} destructiveFg/destructive`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.sidebarForeground, t.sidebar), `${ctx} sidebarFg/sidebar`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.sidebarMuted, t.sidebar), `${ctx} sidebarMuted/sidebar`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.sidebarPrimaryForeground, t.sidebarPrimary), `${ctx} sidebarPrimaryFg/sidebarPrimary`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.sidebarPrimary, t.sidebar), `${ctx} sidebarPrimary/sidebar`).toBeGreaterThanOrEqual(3.0);
         expect(contrastRatio(t.statusSuccessFg, t.statusSuccessBg), `${ctx} success`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.statusSuccessFg, t.sidebar), `${ctx} successFg/sidebar`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.statusWarningFg, t.statusWarningBg), `${ctx} warning`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(t.statusWarningFg, t.sidebar), `${ctx} warningFg/sidebar`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.statusDangerFg, t.statusDangerBg), `${ctx} danger`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.statusInfoFg, t.statusInfoBg), `${ctx} info`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(t.checkoutFg, t.checkout), `${ctx} checkout`).toBeGreaterThanOrEqual(4.5);
 
         expect(contrastRatio(t.inputBorder, t.card), `${ctx} inputBorder/card`).toBeGreaterThanOrEqual(3.0);
         expect(contrastRatio(t.ring, t.background), `${ctx} ring/background`).toBeGreaterThanOrEqual(3.0);
+        expect(contrastRatio(t.chartStroke, t.card), `${ctx} chartStroke/card`).toBeGreaterThanOrEqual(3.0);
       }
     }
   });
