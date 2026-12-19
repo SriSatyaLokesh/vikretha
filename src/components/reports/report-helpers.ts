@@ -1,5 +1,6 @@
 import type { BatchAllocation, PurchaseBatchRecord } from '@/lib/costing';
 import type { ExportableSaleItem, ExportableSaleRecord } from '@/lib/export-xlsx';
+import type { KaathaSettlement, LineDiscountMode, PaymentStatus } from '@/lib/sale-math';
 import { getLocalDateKey } from '@/lib/utils';
 
 export type DatePresetKey = 'today' | 'yesterday' | 'week' | 'month' | 'last30';
@@ -10,6 +11,11 @@ export interface ExtendedSaleItem extends ExportableSaleItem {
   size_label?: string | null;
   size_key?: string | null;
   purchase_price?: number;
+  line_gross?: number;
+  discount_mode?: LineDiscountMode | null;
+  discount_value?: number;
+  discount_amount?: number;
+  discount_pct?: number;
   line_total?: number;
   line_cost?: number;
   line_profit?: number;
@@ -21,6 +27,13 @@ export interface ExtendedSaleRecord extends ExportableSaleRecord {
   docId?: string;
   sale_id?: string;
   customer_id?: string | null;
+  item_discount_total?: number;
+  overall_discount?: number;
+  payment_status?: PaymentStatus;
+  amount_paid?: number;
+  amount_due?: number;
+  note?: string | null;
+  settlements?: KaathaSettlement[];
   editedAt?: unknown;
   editedBy?: string | null;
   originalTotal?: number;

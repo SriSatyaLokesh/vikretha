@@ -9,6 +9,15 @@ import {
   type InventoryVariant,
 } from '@/lib/costing';
 import { findCustomerByPhone, type CustomerRecord } from '@/lib/customers';
+import {
+  computeBillTotals,
+  computeKaathaPayment,
+  type LineDiscountMode,
+  type OverallDiscountMode,
+  type PaymentMode,
+  type PaymentSplit,
+  type PaymentStatus,
+} from '@/lib/sale-math';
 import { normalizeIndianPhone } from '@/lib/receipt-canvas';
 import { hasOpenDialog, useHotkeys } from '@/lib/shortcuts';
 import { cn, formatCurrency } from '@/lib/utils';
@@ -16,6 +25,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -32,7 +42,7 @@ import { SaleConfirmationView, type CompletedSaleSummary } from './SaleConfirmat
 import { SaveAdhocPromptDialog, type AdhocPromptItem } from './SaveAdhocPromptDialog';
 import { VariantPickerDialog, type VariantSelection } from './VariantPickerDialog';
 
-export type PaymentMode = 'cash' | 'upi' | 'card' | 'split';
+export type { PaymentMode };
 
 export interface CartLine {
   key: string;
@@ -46,17 +56,37 @@ export interface CartLine {
   size_label?: string | null;
   maxStock: number;
   adhoc?: boolean;
+  discount_mode?: LineDiscountMode | null;
+  discount_raw?: string;
+  discount_expanded?: boolean;
+}
+
+export interface SubmitSaleItemPayload extends CartLine {
+  line_gross: number;
+  discount_value: number;
+  discount_amount: number;
+  discount_pct: number;
+  line_total: number;
 }
 
 export interface SubmitSalePayload {
-  items: CartLine[];
+  items: SubmitSaleItemPayload[];
   subtotal: number;
+  item_discount_total: number;
+  overall_discount: number;
+  overall_discount_mode: OverallDiscountMode;
+  overall_discount_value: number;
   discount: number;
+  discount_pct: number;
   total: number;
   payment_mode: PaymentMode;
-  payment_split: { cash: number; upi: number; card: number } | null;
+  payment_split: PaymentSplit | null;
+  payment_status: PaymentStatus;
+  amount_paid: number;
+  amount_due: number;
   customer_name: string | null;
   customer_phone: string | null;
+  note: string | null;
 }
 
 export interface BillingWorkspaceProps {
@@ -65,6 +95,9 @@ export interface BillingWorkspaceProps {
   canViewCustomers: boolean;
   currency: string;
   locale: string;
+  kaathaEnabled?: boolean;
+  kaathaRequirePhone?: boolean;
+  kaathaRequireNote?: boolean;
   onSubmitSale: (payload: SubmitSalePayload) => Promise<string | void>;
   canEditInventory?: boolean;
   onLookupCustomerByPhone?: (
@@ -119,6 +152,9 @@ export function BillingWorkspace({
   canViewCustomers,
   currency,
   locale,
+  kaathaEnabled = false,
+  kaathaRequirePhone = false,
+  kaathaRequireNote = false,
   onSubmitSale,
   canEditInventory = false,
   onLookupCustomerByPhone,
@@ -137,12 +173,14 @@ export function BillingWorkspace({
   const [activeProductIndex, setActiveProductIndex] = useState(0);
 
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [discMode, setDiscMode] = useState<'pct' | 'flat'>('pct');
+  const [extraOverallEnabled, setExtraOverallEnabled] = useState(false);
+  const [discMode, setDiscMode] = useState<OverallDiscountMode>('pct');
   const [discRaw, setDiscRaw] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('cash');
   const [splitCash, setSplitCash] = useState('');
   const [splitUpi, setSplitUpi] = useState('');
   const [splitCard, setSplitCard] = useState('');
+  const [saleNote, setSaleNote] = useState('');
 
   const [custPhone, setCustPhone] = useState('');
   const [custName, setCustName] = useState('');
@@ -218,19 +256,28 @@ export function BillingWorkspace({
     }
   }, [activeProductIndex, filteredProducts.length]);
 
-  const subtotal = useMemo(
-    () => +cart.reduce((sum, line) => sum + line.price * line.qty, 0).toFixed(2),
-    [cart],
-  );
-  const discNum = Number.parseFloat(discRaw) || 0;
-  const discount = useMemo(
+  const billTotals = useMemo(
     () =>
-      +(discMode === 'pct'
-        ? (subtotal * Math.min(Math.max(discNum, 0), 100)) / 100
-        : Math.min(Math.max(discNum, 0), subtotal)).toFixed(2),
-    [discMode, discNum, subtotal],
+      computeBillTotals({
+        lines: cart,
+        extraOverallEnabled,
+        overallMode: discMode,
+        overallRaw: discRaw,
+      }),
+    [cart, extraOverallEnabled, discMode, discRaw],
   );
-  const total = +(subtotal - discount).toFixed(2);
+  const subtotal = billTotals.grossSubtotal;
+  const itemDiscountTotal = billTotals.itemDiscountTotal;
+  const itemDiscountPct = billTotals.itemDiscountPct;
+  const extraOverallDiscount = billTotals.extraOverallDiscount;
+  const discount = billTotals.totalDiscount;
+  const totalDiscountPct = billTotals.totalDiscountPct;
+  const total = billTotals.total;
+
+  const kaathaPayment = useMemo(
+    () => computeKaathaPayment(total, splitCash, splitUpi, splitCard),
+    [total, splitCash, splitUpi, splitCard],
+  );
 
   const splitCashNum = Number.parseFloat(splitCash) || 0;
   const splitUpiNum = Number.parseFloat(splitUpi) || 0;
@@ -423,18 +470,29 @@ export function BillingWorkspace({
     );
   }
 
+  function updateLineDiscount(
+    key: string,
+    patch: Partial<Pick<CartLine, 'discount_mode' | 'discount_raw' | 'discount_expanded'>>,
+  ) {
+    setCart((prev) =>
+      prev.map((line) => (line.key === key ? { ...line, ...patch } : line)),
+    );
+  }
+
   function resetBillingState() {
     setQueryText('');
     setTypeFilter('');
     setBrandFilter('');
     setActiveProductIndex(0);
     setCart([]);
+    setExtraOverallEnabled(false);
     setDiscMode('pct');
     setDiscRaw('');
     setPaymentMode('cash');
     setSplitCash('');
     setSplitUpi('');
     setSplitCard('');
+    setSaleNote('');
     setCustPhone('');
     setCustName('');
     setPhoneError(false);
@@ -452,22 +510,46 @@ export function BillingWorkspace({
       setSubmitErr('Add at least one product to the cart.');
       return;
     }
+    if (paymentMode === 'kaatha' && !kaathaEnabled) {
+      setSubmitErr('Kaatha sales are not enabled for this shop.');
+      return;
+    }
+
     const cleanPhone = custPhone.trim();
+    const cleanName = custName.trim();
+    const cleanNote = saleNote.trim();
     const normalizedPhone = cleanPhone ? normalizeIndianPhone(cleanPhone) : null;
     if (normalizedPhone === false) {
       setSubmitErr('Customer phone must be 10 digits or +91XXXXXXXXXX.');
       return;
     }
-    const splitObj =
-      paymentMode === 'split'
-        ? {
-            cash: +(Number.parseFloat(splitCash) || 0).toFixed(2),
-            upi: +(Number.parseFloat(splitUpi) || 0).toFixed(2),
-            card: +(Number.parseFloat(splitCard) || 0).toFixed(2),
-          }
-        : null;
 
-    if (splitObj) {
+    if (paymentMode === 'kaatha') {
+      if (!cleanName) {
+        setSubmitErr('Customer name is required for Kaatha sales.');
+        return;
+      }
+      if (kaathaRequirePhone && !cleanPhone) {
+        setSubmitErr('Customer mobile number is required for Kaatha sales.');
+        return;
+      }
+      if (kaathaRequireNote && !cleanNote) {
+        setSubmitErr('Sale note is required for Kaatha sales.');
+        return;
+      }
+    }
+
+    let splitObj: PaymentSplit | null = null;
+    let paymentStatus: PaymentStatus = 'paid';
+    let amountPaid = total;
+    let amountDue = 0;
+
+    if (paymentMode === 'split') {
+      splitObj = {
+        cash: +(Number.parseFloat(splitCash) || 0).toFixed(2),
+        upi: +(Number.parseFloat(splitUpi) || 0).toFixed(2),
+        card: +(Number.parseFloat(splitCard) || 0).toFixed(2),
+      };
       if (splitObj.cash < 0 || splitObj.upi < 0 || splitObj.card < 0) {
         setSubmitErr('Split amounts cannot be negative.');
         return;
@@ -483,6 +565,22 @@ export function BillingWorkspace({
         );
         return;
       }
+    } else if (paymentMode === 'kaatha') {
+      const k = computeKaathaPayment(total, splitCash, splitUpi, splitCard);
+      if (k.overpaid) {
+        setSubmitErr(
+          `Paid upfront (${formatCurrency(k.paidNow, currency, locale)}) cannot exceed total (${formatCurrency(
+            total,
+            currency,
+            locale,
+          )}).`,
+        );
+        return;
+      }
+      splitObj = k.split;
+      paymentStatus = k.paymentStatus;
+      amountPaid = k.paidNow;
+      amountDue = k.amountDue;
     }
 
     for (const line of cart) {
@@ -499,15 +597,37 @@ export function BillingWorkspace({
     submittingRef.current = true;
     setSubmitting(true);
     try {
+      const enrichedItems: SubmitSaleItemPayload[] = cart.map((line, idx) => {
+        const res = billTotals.lineResults[idx];
+        return {
+          ...line,
+          line_gross: res.lineGross,
+          discount_mode: res.discountMode,
+          discount_value: res.discountValue,
+          discount_amount: res.discountAmount,
+          discount_pct: res.discountPct,
+          line_total: res.lineTotal,
+        };
+      });
+
       const resultSaleId = await onSubmitSale({
-        items: cart,
+        items: enrichedItems,
         subtotal,
+        item_discount_total: itemDiscountTotal,
+        overall_discount: extraOverallDiscount,
+        overall_discount_mode: discMode,
+        overall_discount_value: billTotals.extraOverallValue,
         discount,
+        discount_pct: totalDiscountPct,
         total,
         payment_mode: paymentMode,
         payment_split: splitObj,
-        customer_name: custName.trim() || null,
+        payment_status: paymentStatus,
+        amount_paid: amountPaid,
+        amount_due: amountDue,
+        customer_name: cleanName || null,
         customer_phone: normalizedPhone || null,
+        note: cleanNote || null,
       });
 
       if (typeof resultSaleId === 'string' && resultSaleId.trim().length > 0) {
@@ -517,6 +637,9 @@ export function BillingWorkspace({
           itemCount: cart.length,
           paymentMode,
           paymentSplit: splitObj,
+          paymentStatus,
+          amountPaid,
+          amountDue,
         };
 
         const adhocMap = new Map<string, AdhocPromptItem>();
@@ -721,9 +844,9 @@ export function BillingWorkspace({
   }
 
   return (
-    <div className="flex flex-col gap-5 pb-16 lg:flex-row lg:items-start lg:pb-0">
-      {/* Left: Catalog & Search */}
-      <section className="flex min-w-0 flex-1 flex-col gap-3" aria-label="Product catalog">
+    <div className="flex flex-col gap-3 pb-16 lg:grid lg:grid-cols-[minmax(0,1fr)_400px] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-5 lg:gap-y-3 lg:pb-0 xl:grid-cols-[minmax(0,1fr)_430px]">
+      {/* Sticky Search Bar (stays pinned on small screens even when scrolled into the cart) */}
+      <div className="sticky top-14 z-20 -mx-1 flex flex-col gap-2 border-b border-border/40 bg-background/95 px-1 py-2 backdrop-blur-sm sm:top-16 lg:static lg:col-start-1 lg:row-start-1 lg:mx-0 lg:border-b-0 lg:bg-transparent lg:p-0">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -766,6 +889,55 @@ export function BillingWorkspace({
             + Other item
           </Button>
         </div>
+
+        {/* Mobile quick-add search results so cashiers don't need to scroll back up from the cart */}
+        {queryText.trim().length > 0 && (
+          <div
+            aria-label="Quick add search results"
+            className="max-h-52 overflow-y-auto rounded-lg border border-border bg-card shadow-md lg:hidden"
+          >
+            {filteredProducts.length === 0 ? (
+              <p className="px-3 py-2.5 text-xs text-muted-foreground">No matching products.</p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {filteredProducts.slice(0, 6).map((item) => {
+                  const stock = getInventoryStockTotal(item);
+                  const out = stock <= 0;
+                  return (
+                    <li key={`quick-${item.id}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleProductSelect(item, { showAddedToast: true });
+                          setQueryText('');
+                          setActiveProductIndex(0);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-foreground">{item.name}</p>
+                          <p className="tabular-nums text-xs text-muted-foreground">
+                            {formatCurrency(Number(item.price || 0), currency, locale)}
+                            {item.unit ? `/${item.unit}` : ''}
+                            {' · '}
+                            {out ? 'Out of stock' : `${stock} in stock`}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs font-semibold text-primary">
+                          {itemHasVariants(item) ? 'Select' : '+ Add'}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Left: Catalog Filters & Grid */}
+      <section className="flex min-w-0 flex-1 flex-col gap-3 lg:col-start-1 lg:row-start-2" aria-label="Product catalog">
 
         {/* Type & Brand Filters */}
         <div id="billing-filter-row" className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
@@ -979,7 +1151,7 @@ export function BillingWorkspace({
       <aside
         ref={cartPanelRef}
         aria-label="Active bill cart"
-        className="w-full shrink-0 lg:sticky lg:top-20 lg:w-[400px] xl:w-[430px]"
+        className="w-full shrink-0 lg:sticky lg:top-20 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:w-[400px] xl:w-[430px]"
       >
         <Card>
           <CardHeader className="border-b border-border pb-3">
@@ -1000,88 +1172,251 @@ export function BillingWorkspace({
                 Select products or scan a barcode to start billing.
               </p>
             ) : (
-              <ul className="flex max-h-72 flex-col gap-2 overflow-y-auto pr-1">
-                {cart.map((line) => (
-                  <li
-                    key={line.key}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/60 p-2.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-foreground">{line.name}</p>
-                      {line.size_label && (
-                        <p className="truncate text-xs text-muted-foreground">{line.size_label}</p>
+              <ul className="flex max-h-80 flex-col gap-2 overflow-y-auto pr-1">
+                {cart.map((line, idx) => {
+                  const lineRes = billTotals.lineResults[idx];
+                  const hasLineDisc = Boolean(lineRes && lineRes.discountAmount > 0);
+                  const activeMode: LineDiscountMode = line.discount_mode || 'pct';
+                  const isExpanded = Boolean(line.discount_expanded);
+
+                  return (
+                    <li
+                      key={line.key}
+                      className="flex flex-col gap-2 rounded-lg border border-border bg-background/60 p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-foreground">{line.name}</p>
+                          {line.size_label && (
+                            <p className="truncate text-xs text-muted-foreground">{line.size_label}</p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="tabular-nums text-muted-foreground">
+                              {formatCurrency(line.price, currency, locale)} × {line.qty}
+                            </span>
+                            {hasLineDisc && lineRes && (
+                              <>
+                                <span className="tabular-nums text-muted-foreground line-through">
+                                  {formatCurrency(lineRes.lineGross, currency, locale)}
+                                </span>
+                                <span className="tabular-nums font-semibold text-status-success-fg">
+                                  {formatCurrency(lineRes.lineTotal, currency, locale)}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon-sm"
+                            aria-label={`Decrease quantity of ${line.name}`}
+                            onClick={() => adjustQty(line.key, -1)}
+                          >
+                            <Minus className="size-3.5" />
+                          </Button>
+                          <span className="tabular-nums w-7 text-center text-sm font-semibold">{line.qty}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon-sm"
+                            aria-label={`Increase quantity of ${line.name}`}
+                            onClick={() => adjustQty(line.key, 1)}
+                          >
+                            <Plus className="size-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Remove ${line.name}`}
+                            onClick={() => setCart((prev) => prev.filter((c) => c.key !== line.key))}
+                          >
+                            <Trash2 className="size-3.5 text-destructive" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateLineDiscount(line.key, {
+                              discount_expanded: !isExpanded,
+                              discount_mode: line.discount_mode || 'pct',
+                            })
+                          }
+                          className="cursor-pointer text-[11px] font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          {hasLineDisc && lineRes
+                            ? `Disc: -${formatCurrency(lineRes.discountAmount, currency, locale)} (${lineRes.discountPct}%)`
+                            : isExpanded
+                              ? 'Hide discount'
+                              : '+ Item discount / bargain'}
+                        </button>
+                        {hasLineDisc && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateLineDiscount(line.key, {
+                                discount_mode: null,
+                                discount_raw: '',
+                                discount_expanded: false,
+                              })
+                            }
+                            className="cursor-pointer text-[11px] text-muted-foreground hover:text-destructive"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+
+                      {isExpanded && (
+                        <div className="flex flex-col gap-1.5 rounded-md bg-muted/50 p-2">
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex shrink-0 overflow-hidden rounded-md border border-input bg-card">
+                              {(
+                                [
+                                  { id: 'pct', label: '%' },
+                                  { id: 'flat', label: currency },
+                                  { id: 'final_price', label: 'Final' },
+                                ] as const
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  aria-label={`Discount mode ${opt.label} for ${line.name}`}
+                                  onClick={() =>
+                                    updateLineDiscount(line.key, {
+                                      discount_mode: opt.id,
+                                      discount_raw: '',
+                                    })
+                                  }
+                                  className={cn(
+                                    'cursor-pointer px-2 py-1 text-[11px] font-semibold transition-colors',
+                                    activeMode === opt.id
+                                      ? 'bg-primary text-primary-foreground'
+                                      : 'text-muted-foreground hover:bg-muted',
+                                  )}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+                            <Input
+                              aria-label={`Discount value for ${line.name}`}
+                              type="number"
+                              min="0"
+                              step="any"
+                              placeholder={
+                                activeMode === 'pct'
+                                  ? '0%'
+                                  : activeMode === 'flat'
+                                    ? `Off (${currency})`
+                                    : `Line total (${lineRes?.lineGross ?? line.price})`
+                              }
+                              value={line.discount_raw ?? ''}
+                              onChange={(e) =>
+                                updateLineDiscount(line.key, {
+                                  discount_mode: activeMode,
+                                  discount_raw: e.target.value,
+                                })
+                              }
+                              className="h-8 min-h-8 text-xs tabular-nums"
+                            />
+                          </div>
+                          {activeMode === 'final_price' && lineRes && (
+                            <p className="text-[11px] text-muted-foreground">
+                              {line.qty > 1
+                                ? `Enter bargained total for all ${line.qty} units (${formatCurrency(lineRes.lineGross, currency, locale)} list)`
+                                : `Enter bargained price (list: ${formatCurrency(lineRes.lineGross, currency, locale)})`}
+                            </p>
+                          )}
+                          {hasLineDisc && lineRes && (
+                            <p className="tabular-nums text-[11px] font-semibold text-status-success-fg">
+                              {formatCurrency(lineRes.discountAmount, currency, locale)} off ({lineRes.discountPct}%)
+                              {' · '}Line total: {formatCurrency(lineRes.lineTotal, currency, locale)}
+                            </p>
+                          )}
+                        </div>
                       )}
-                      <p className="tabular-nums text-xs text-muted-foreground">
-                        {formatCurrency(line.price, currency, locale)} × {line.qty}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="icon-sm"
-                        aria-label={`Decrease quantity of ${line.name}`}
-                        onClick={() => adjustQty(line.key, -1)}
-                      >
-                        <Minus className="size-3.5" />
-                      </Button>
-                      <span className="tabular-nums w-7 text-center text-sm font-semibold">{line.qty}</span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="icon-sm"
-                        aria-label={`Increase quantity of ${line.name}`}
-                        onClick={() => adjustQty(line.key, 1)}
-                      >
-                        <Plus className="size-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Remove ${line.name}`}
-                        onClick={() => setCart((prev) => prev.filter((c) => c.key !== line.key))}
-                      >
-                        <Trash2 className="size-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
             {/* Discount + Customer */}
             <div className="grid grid-cols-1 gap-3 border-t border-border pt-3">
-              <div className="flex flex-col gap-1.5">
-                <Label htmlFor="billing-discount">Discount ({discMode === 'pct' ? '%' : currency})</Label>
-                <div className="flex gap-1.5">
-                  <Input
-                    id="billing-discount"
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder="0"
-                    value={discRaw}
-                    onChange={(e) => setDiscRaw(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setDiscMode((m) => (m === 'pct' ? 'flat' : 'pct'))}
+              <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/30 p-2.5">
+                {itemDiscountTotal > 0 && (
+                  <p
+                    id="item-discount-summary"
+                    className="tabular-nums text-xs font-medium text-status-success-fg"
                   >
-                    {discMode === 'pct' ? '%' : currency}
-                  </Button>
-                </div>
+                    Item discounts applied: -{formatCurrency(itemDiscountTotal, currency, locale)} ({itemDiscountPct}%)
+                  </p>
+                )}
+                <label
+                  htmlFor="extra-overall-discount-checkbox"
+                  className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground"
+                >
+                  <Checkbox
+                    id="extra-overall-discount-checkbox"
+                    checked={extraOverallEnabled}
+                    onCheckedChange={(checked) => {
+                      const next = checked === true;
+                      setExtraOverallEnabled(next);
+                      if (!next) setDiscRaw('');
+                    }}
+                  />
+                  <span>Add extra overall discount</span>
+                </label>
+
+                {extraOverallEnabled && (
+                  <div className="flex flex-col gap-1 pt-0.5">
+                    <Label htmlFor="billing-discount" className="text-xs text-muted-foreground">
+                      Extra discount on remaining subtotal ({formatCurrency(billTotals.subtotalAfterItemDisc, currency, locale)})
+                    </Label>
+                    <div className="flex gap-1.5">
+                      <Input
+                        id="billing-discount"
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder="0"
+                        value={discRaw}
+                        onChange={(e) => setDiscRaw(e.target.value)}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setDiscMode((m) => (m === 'pct' ? 'flat' : 'pct'))}
+                      >
+                        {discMode === 'pct' ? '%' : currency}
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="billing-cust-phone">Customer Phone</Label>
+                <Label htmlFor="billing-cust-phone">
+                  Customer Phone{' '}
+                  {paymentMode === 'kaatha' && kaathaRequirePhone ? (
+                    <span className="text-destructive">*</span>
+                  ) : (
+                    <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                  )}
+                </Label>
                 <Input
                   id="billing-cust-phone"
                   type="tel"
                   list={canViewCustomers ? 'billing-phone-suggestions' : undefined}
                   placeholder="10-digit mobile"
                   value={custPhone}
+                  required={paymentMode === 'kaatha' && kaathaRequirePhone}
                   aria-invalid={phoneError}
                   aria-describedby={phoneError ? 'phone-err' : undefined}
                   onChange={(e) => void handlePhoneChange(e.target.value)}
@@ -1104,15 +1439,45 @@ export function BillingWorkspace({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="billing-cust-name">Customer Name (Optional)</Label>
+              <Label htmlFor="billing-cust-name">
+                Customer Name{' '}
+                {paymentMode === 'kaatha' ? (
+                  <span className="text-destructive">*</span>
+                ) : (
+                  <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                )}
+              </Label>
               <Input
                 id="billing-cust-name"
-                placeholder="Walk-in customer"
+                placeholder={paymentMode === 'kaatha' ? 'Customer name (required for Kaatha)' : 'Walk-in customer'}
+                required={paymentMode === 'kaatha'}
                 value={custName}
                 onChange={(e) => {
                   setCustName(e.target.value);
                   nameAutofilledRef.current = false;
                 }}
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="billing-sale-note">
+                Sale Note{' '}
+                {paymentMode === 'kaatha' && kaathaRequireNote ? (
+                  <span className="text-destructive">*</span>
+                ) : (
+                  <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                )}
+              </Label>
+              <Input
+                id="billing-sale-note"
+                placeholder={
+                  paymentMode === 'kaatha'
+                    ? 'e.g. Will pay on Friday'
+                    : 'Optional reference note for this bill'
+                }
+                required={paymentMode === 'kaatha' && kaathaRequireNote}
+                value={saleNote}
+                onChange={(e) => setSaleNote(e.target.value)}
               />
             </div>
 
@@ -1125,13 +1490,94 @@ export function BillingWorkspace({
                 onValueChange={(val) => {
                   if (val) setPaymentMode(val as PaymentMode);
                 }}
-                className="grid grid-cols-4"
+                className={cn('grid', kaathaEnabled ? 'grid-cols-5' : 'grid-cols-4')}
               >
                 <ToggleGroupItem value="cash">Cash</ToggleGroupItem>
                 <ToggleGroupItem value="upi">UPI</ToggleGroupItem>
                 <ToggleGroupItem value="card">Card</ToggleGroupItem>
                 <ToggleGroupItem value="split">Split</ToggleGroupItem>
+                {kaathaEnabled && <ToggleGroupItem value="kaatha">Kaatha</ToggleGroupItem>}
               </ToggleGroup>
+
+              {paymentMode === 'kaatha' && kaathaEnabled && (
+                <div className="flex flex-col gap-2 rounded-lg border border-status-warning-fg/30 bg-status-warning-bg/25 p-2.5">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Paid now (leave blank for full Kaatha)
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="kaatha-cash" className="text-xs">
+                        Cash
+                      </Label>
+                      <Input
+                        id="kaatha-cash"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="0"
+                        value={splitCash}
+                        onChange={(e) => setSplitCash(e.target.value)}
+                        className="h-9 min-h-9 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="kaatha-upi" className="text-xs">
+                        UPI
+                      </Label>
+                      <Input
+                        id="kaatha-upi"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="0"
+                        value={splitUpi}
+                        onChange={(e) => setSplitUpi(e.target.value)}
+                        className="h-9 min-h-9 text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <Label htmlFor="kaatha-card" className="text-xs">
+                        Card
+                      </Label>
+                      <Input
+                        id="kaatha-card"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="0"
+                        value={splitCard}
+                        onChange={(e) => setSplitCard(e.target.value)}
+                        className="h-9 min-h-9 text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div
+                    id="kaatha-balance"
+                    aria-live="polite"
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium tabular-nums',
+                      kaathaPayment.overpaid
+                        ? 'border-destructive/30 bg-status-danger-bg/60 text-status-danger-fg'
+                        : 'border-status-warning-fg/30 bg-card text-foreground',
+                    )}
+                  >
+                    {kaathaPayment.overpaid ? (
+                      <span>
+                        Overpaid by {formatCurrency(kaathaPayment.paidNow - total, currency, locale)}
+                      </span>
+                    ) : (
+                      <>
+                        <span>
+                          Paid now: {formatCurrency(kaathaPayment.paidNow, currency, locale)}
+                        </span>
+                        <span className="font-semibold text-status-warning-fg">
+                          Kaatha due: {formatCurrency(kaathaPayment.amountDue, currency, locale)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {paymentMode === 'split' && (
                 <div className="flex flex-col gap-2 pt-1">
@@ -1261,9 +1707,21 @@ export function BillingWorkspace({
                 <span>Subtotal</span>
                 <span className="tabular-nums">{formatCurrency(subtotal, currency, locale)}</span>
               </div>
-              {discount > 0 && (
+              {itemDiscountTotal > 0 && (
                 <div className="flex justify-between text-status-success-fg">
-                  <span>Discount</span>
+                  <span>Item Discounts ({itemDiscountPct}%)</span>
+                  <span className="tabular-nums">-{formatCurrency(itemDiscountTotal, currency, locale)}</span>
+                </div>
+              )}
+              {extraOverallDiscount > 0 && (
+                <div className="flex justify-between text-status-success-fg">
+                  <span>Extra Discount</span>
+                  <span className="tabular-nums">-{formatCurrency(extraOverallDiscount, currency, locale)}</span>
+                </div>
+              )}
+              {itemDiscountTotal > 0 && extraOverallDiscount > 0 && (
+                <div className="flex justify-between text-xs font-medium text-status-success-fg">
+                  <span>Total Discount ({totalDiscountPct}%)</span>
                   <span className="tabular-nums">-{formatCurrency(discount, currency, locale)}</span>
                 </div>
               )}
@@ -1271,6 +1729,18 @@ export function BillingWorkspace({
                 <span>Total Payable</span>
                 <span className="tabular-nums">{formatCurrency(total, currency, locale)}</span>
               </div>
+              {paymentMode === 'kaatha' && kaathaEnabled && (
+                <>
+                  <div className="flex justify-between text-xs text-muted-foreground">
+                    <span>Paid Now</span>
+                    <span className="tabular-nums">{formatCurrency(kaathaPayment.paidNow, currency, locale)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs font-semibold text-status-warning-fg">
+                    <span>Kaatha Due</span>
+                    <span className="tabular-nums">{formatCurrency(kaathaPayment.amountDue, currency, locale)}</span>
+                  </div>
+                </>
+              )}
             </div>
 
             {submitErr && (
@@ -1287,7 +1757,11 @@ export function BillingWorkspace({
               onClick={() => void handleCheckout()}
               className="w-full"
             >
-              {submitting ? 'Saving Sale...' : `Complete Sale (${formatCurrency(total, currency, locale)})`}
+              {submitting
+                ? 'Saving Sale...'
+                : paymentMode === 'kaatha' && kaathaPayment.amountDue > 0.009
+                  ? `Complete Kaatha Sale (${formatCurrency(kaathaPayment.amountDue, currency, locale)} due)`
+                  : `Complete Sale (${formatCurrency(total, currency, locale)})`}
             </Button>
           </CardContent>
         </Card>

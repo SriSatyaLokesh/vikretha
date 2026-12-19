@@ -151,6 +151,11 @@ export function SettingsPage({ rbac }: { rbac: RBACContext }) {
           ? (accessMode) => saveConfigPatch({ accessMode }, 'Shop access mode saved')
           : undefined
       }
+      onSaveKaathaSettings={
+        isOwner
+          ? (kaathaSettings) => saveConfigPatch(kaathaSettings, 'Kaatha settings saved')
+          : undefined
+      }
       onSaveReceiptBranding={
         isOwner
           ? (receiptLogoUrl, receiptFooter) =>

@@ -114,7 +114,10 @@ export function ReceiptView({
 
   async function handleWhatsApp() {
     const displayShopName = (shopName || '').trim() || 'Shop';
-    const message = [
+    const amountDue = Number(sale.amount_due ?? 0);
+    const amountPaid =
+      sale.amount_paid != null ? Number(sale.amount_paid) : Math.max(0, Number(sale.total || 0) - amountDue);
+    const lines = [
       `*${displayShopName}* — Bill #${sale.saleId}`,
       ...sale.items.map(
         (i) =>
@@ -122,11 +125,18 @@ export function ReceiptView({
             i.line_total ?? i.qty * i.price,
             currency,
             locale,
-          )}`,
+          )}${(i.discount_amount ?? 0) > 0 ? ` (disc ${formatCurrency(i.discount_amount || 0, currency, locale)})` : ''}`,
       ),
       `Total: *${formatCurrency(sale.total, currency, locale)}*`,
-      footer || 'Thank you for shopping!',
-    ].join('\n');
+    ];
+    if (amountDue > 0.009) {
+      lines.push(`Paid: ${formatCurrency(amountPaid, currency, locale)} | Kaatha Due: *${formatCurrency(amountDue, currency, locale)}*`);
+    }
+    if (sale.note) {
+      lines.push(`Note: ${sale.note}`);
+    }
+    lines.push(footer || 'Thank you for shopping!');
+    const message = lines.join('\n');
 
     if (sale.customer_phone) {
       const phone =
@@ -172,8 +182,14 @@ export function ReceiptView({
   }
 
   const formattedDate = formatReceiptDate(sale.timestamp, locale);
+  const amountDue = Number(sale.amount_due ?? 0);
+  const isCreditSale = amountDue > 0.009;
+  const amountPaid =
+    sale.amount_paid != null ? Number(sale.amount_paid) : Math.max(0, Number(sale.total || 0) - amountDue);
+  const itemDiscTotal = Number(sale.item_discount_total ?? 0);
+  const extraDiscTotal = Number(sale.overall_discount ?? 0);
   const splitParts: string[] = [];
-  if (sale.payment_mode === 'split' && sale.payment_split) {
+  if ((sale.payment_mode === 'split' || sale.payment_mode === 'kaatha') && sale.payment_split) {
     if ((sale.payment_split.cash ?? 0) > 0) {
       splitParts.push(`Cash ${formatCurrency(Number(sale.payment_split.cash), currency, locale)}`);
     }
@@ -182,6 +198,9 @@ export function ReceiptView({
     }
     if ((sale.payment_split.card ?? 0) > 0) {
       splitParts.push(`Card ${formatCurrency(Number(sale.payment_split.card), currency, locale)}`);
+    }
+    if ((sale.payment_split.kaatha ?? 0) > 0) {
+      splitParts.push(`Kaatha Due ${formatCurrency(Number(sale.payment_split.kaatha), currency, locale)}`);
     }
   }
 
@@ -247,6 +266,12 @@ export function ReceiptView({
                   {item.size_label && (
                     <div className="text-xs text-muted-foreground">{item.size_label}</div>
                   )}
+                  {(item.discount_amount ?? 0) > 0 && (
+                    <div className="tabular-nums text-xs text-status-success-fg">
+                      Disc: -{formatCurrency(item.discount_amount || 0, currency, locale)}
+                      {item.discount_pct ? ` (${item.discount_pct}%)` : ''}
+                    </div>
+                  )}
                 </div>
                 <span className="tabular-nums shrink-0 font-medium">
                   {formatCurrency(item.line_total ?? item.qty * item.price, currency, locale)}
@@ -260,17 +285,49 @@ export function ReceiptView({
               <span>Subtotal</span>
               <span className="tabular-nums">{formatCurrency(sale.subtotal, currency, locale)}</span>
             </div>
-            {(sale.discount ?? 0) > 0 && (
+            {itemDiscTotal > 0 && extraDiscTotal > 0 ? (
+              <>
+                <div className="flex justify-between text-status-success-fg">
+                  <span>Item Discounts</span>
+                  <span className="tabular-nums">-{formatCurrency(itemDiscTotal, currency, locale)}</span>
+                </div>
+                <div className="flex justify-between text-status-success-fg">
+                  <span>Extra Discount</span>
+                  <span className="tabular-nums">-{formatCurrency(extraDiscTotal, currency, locale)}</span>
+                </div>
+                <div className="flex justify-between text-xs font-medium text-status-success-fg">
+                  <span>Total Discount</span>
+                  <span className="tabular-nums">-{formatCurrency(sale.discount || 0, currency, locale)}</span>
+                </div>
+              </>
+            ) : (sale.discount ?? 0) > 0 ? (
               <div className="flex justify-between text-status-success-fg">
                 <span>Discount</span>
                 <span className="tabular-nums">-{formatCurrency(sale.discount || 0, currency, locale)}</span>
               </div>
-            )}
+            ) : null}
             <div className="flex justify-between pt-1 text-base font-bold">
-              <span>Total Paid</span>
+              <span>{isCreditSale ? 'Total Payable' : 'Total Paid'}</span>
               <span className="tabular-nums">{formatCurrency(sale.total, currency, locale)}</span>
             </div>
+            {isCreditSale && (
+              <>
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Paid Now</span>
+                  <span className="tabular-nums">{formatCurrency(amountPaid, currency, locale)}</span>
+                </div>
+                <div className="flex justify-between text-xs font-semibold text-status-warning-fg">
+                  <span>Kaatha Due</span>
+                  <span className="tabular-nums">{formatCurrency(amountDue, currency, locale)}</span>
+                </div>
+              </>
+            )}
           </div>
+          {sale.note && (
+            <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+              <strong className="text-foreground">Note:</strong> {sale.note}
+            </p>
+          )}
           <p className="pt-2 text-center text-xs text-muted-foreground">
             {footer || 'Thank you for shopping with us!'}
           </p>

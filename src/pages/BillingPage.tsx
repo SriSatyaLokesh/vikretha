@@ -31,12 +31,14 @@ import {
 } from '@/lib/customers';
 import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import { can, type RBACContext } from '@/lib/rbac';
+import { useShopConfig } from '@/lib/shop-context';
 import { getLocalDateKey } from '@/lib/utils';
 import { BillingWorkspace, type SubmitSalePayload } from '@/components/billing/BillingWorkspace';
 
 export function BillingPage({ rbac }: { rbac: RBACContext }) {
   const navigate = useNavigate();
   const cfg = getShopConfigSync();
+  const { kaathaEnabled, kaathaRequirePhone, kaathaRequireNote } = useShopConfig();
   const [inventory, setInventory] = useState<InventoryItemRecord[]>([]);
   const [openBatches, setOpenBatches] = useState<PurchaseBatchRecord[]>([]);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
@@ -122,7 +124,8 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
     }
 
     const cartArr = payload.items.map((i) => {
-      const lineTotal = +(i.price * i.qty).toFixed(2);
+      const lineGross = i.line_gross ?? +(i.price * i.qty).toFixed(2);
+      const lineTotal = i.line_total ?? lineGross;
       const lineCost = +(i.purchase_price * i.qty).toFixed(2);
       const lineProfit = +(lineTotal - lineCost).toFixed(2);
       return {
@@ -132,6 +135,11 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
         purchase_price: i.purchase_price,
         unit: i.unit,
         qty: i.qty,
+        line_gross: lineGross,
+        discount_mode: i.discount_mode || null,
+        discount_value: i.discount_value || 0,
+        discount_amount: i.discount_amount || 0,
+        discount_pct: i.discount_pct || 0,
         line_total: lineTotal,
         line_cost: lineCost,
         line_profit: lineProfit,
@@ -143,7 +151,8 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
     });
 
     const { cogs, gross_profit, profit_margin_pct } = calculateSaleFinancials(cartArr, payload.total);
-    const discountRatio = payload.subtotal > 0 ? payload.total / payload.subtotal : 1;
+    const subtotalAfterItemDisc = Math.max(0, payload.subtotal - payload.item_discount_total);
+    const extraRatio = subtotalAfterItemDisc > 0 ? payload.total / subtotalAfterItemDisc : 1;
     let workingBatches = openBatches.map((b) => ({
       ...b,
       items: Array.isArray(b.items) ? b.items.map((it) => ({ ...it })) : [],
@@ -152,7 +161,7 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
 
     for (const item of cartArr) {
       if (item.adhoc || !item.item_id || workingBatches.length === 0) continue;
-      const effectiveUnitPrice = Number(item.price || 0) * discountRatio;
+      const effectiveUnitPrice = item.qty > 0 ? (Number(item.line_total || 0) * extraRatio) / item.qty : 0;
       const { allocations, updatedBatches } = allocateSaleToBatches(
         workingBatches,
         item.item_id,
@@ -183,7 +192,12 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
         batch_allocations ? { ...rest, batch_allocations } : rest,
       ),
       subtotal: payload.subtotal,
+      item_discount_total: payload.item_discount_total,
+      overall_discount: payload.overall_discount,
+      overall_discount_mode: payload.overall_discount_mode,
+      overall_discount_value: payload.overall_discount_value,
       discount: payload.discount,
+      discount_pct: payload.discount_pct,
       total: payload.total,
       cogs,
       gross_profit,
@@ -191,8 +205,12 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
       customer_id: matchedCustomer?.id || null,
       customer_name: payload.customer_name,
       customer_phone: payload.customer_phone,
+      note: payload.note || null,
       payment_mode: payload.payment_mode,
       payment_split: payload.payment_split,
+      payment_status: payload.payment_status,
+      amount_paid: payload.amount_paid,
+      amount_due: payload.amount_due,
       created_by: auth.currentUser?.email ?? null,
     });
 
@@ -326,6 +344,9 @@ export function BillingPage({ rbac }: { rbac: RBACContext }) {
         canEditInventory={canEditInventory}
         currency={cfg.CURRENCY}
         locale={cfg.LOCALE}
+        kaathaEnabled={kaathaEnabled}
+        kaathaRequirePhone={kaathaRequirePhone}
+        kaathaRequireNote={kaathaRequireNote}
         onLookupCustomerByPhone={lookupCustomerByPhone}
         onSaveAdhocToInventory={handleSaveAdhocToInventory}
         subscribeSaleSync={subscribeSaleSync}

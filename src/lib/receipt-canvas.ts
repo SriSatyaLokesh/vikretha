@@ -4,16 +4,24 @@ export interface ReceiptSaleItem {
   price: number;
   line_total?: number;
   size_label?: string | null;
+  discount_amount?: number;
+  discount_pct?: number;
 }
 
 export interface ReceiptSaleRecord {
   saleId: string;
   items: ReceiptSaleItem[];
   subtotal: number;
+  item_discount_total?: number;
+  overall_discount?: number;
   discount?: number;
   total: number;
   payment_mode?: string;
-  payment_split?: { cash?: number; upi?: number; card?: number } | null;
+  payment_split?: { cash?: number; upi?: number; card?: number; kaatha?: number } | null;
+  payment_status?: 'paid' | 'partial' | 'unpaid';
+  amount_paid?: number;
+  amount_due?: number;
+  note?: string | null;
   customer_name?: string | null;
   customer_phone?: string | null;
   timestamp?: { toDate?: () => Date; seconds?: number } | Date | null;
@@ -148,7 +156,16 @@ export function drawReceiptCanvas(
 
   const items = sale.items || [];
   const discountVal = Number(sale.discount ?? 0);
+  const itemDiscTotal = Number(sale.item_discount_total ?? 0);
+  const extraDiscTotal = Number(sale.overall_discount ?? 0);
+  const hasSplitDisc = itemDiscTotal > 0 && extraDiscTotal > 0;
   const hasDisc = discountVal > 0;
+  const amountDueVal = Number(sale.amount_due ?? 0);
+  const isCreditSale = amountDueVal > 0.009;
+  const amountPaidVal =
+    sale.amount_paid != null ? Number(sale.amount_paid) : Math.max(0, Number(sale.total || 0) - amountDueVal);
+  const noteText = sale.note ? String(sale.note).trim() : '';
+  const hasNote = Boolean(noteText);
   const hasCustName = Boolean(sale.customer_name && String(sale.customer_name).trim());
   const hasCustPhone = Boolean(sale.customer_phone && String(sale.customer_phone).trim());
   const hasCustomer = hasCustName || hasCustPhone;
@@ -187,8 +204,13 @@ export function drawReceiptCanvas(
     const nameText = String(item.name || '').toUpperCase();
     const nameLines = wrapText(nameText, NAME_W);
     const sizeText = item.size_label ? String(item.size_label).toUpperCase() : null;
-    const rowH = nameLines.length * LH + (sizeText ? 12 : 0);
-    return { ...item, qty, price, lineTotal, lines: nameLines, sizeText, rowH };
+    const itemDisc = Number(item.discount_amount || 0);
+    const discText =
+      itemDisc > 0
+        ? `DISC: -${currency}${itemDisc.toFixed(2)}${item.discount_pct ? ` (${item.discount_pct}%)` : ''}`
+        : null;
+    const rowH = nameLines.length * LH + (sizeText ? 12 : 0) + (discText ? 12 : 0);
+    return { ...item, qty, price, lineTotal, lines: nameLines, sizeText, discText, rowH };
   });
   const itemsH = rows.reduce((s, r) => s + r.rowH, 0);
 
@@ -205,14 +227,24 @@ export function drawReceiptCanvas(
   bodyH += itemsH;
   bodyH += SEP_H;
   bodyH += LH; // SUBTOTAL
-  if (hasDisc) bodyH += LH; // DISCOUNT
+  if (hasSplitDisc) {
+    bodyH += LH * 3; // ITEM DISC + EXTRA DISC + TOTAL DISC
+  } else if (hasDisc) {
+    bodyH += LH; // DISCOUNT
+  }
   bodyH += SEP_H + 8; // thick sep
   bodyH += 36; // TOTAL
+  if (isCreditSale) {
+    bodyH += LH * 2; // PAID NOW + KAATHA DUE
+  }
   bodyH += SEP_H + 8; // thick sep
   if (hasCustomer) {
     if (hasCustName) bodyH += LH;
     if (hasCustPhone) bodyH += LH;
     bodyH += SEP_H;
+  }
+  if (hasNote) {
+    bodyH += LH + SEP_H;
   }
   bodyH += LH; // footer
   bodyH += LH; // shop name sub-footer
@@ -372,11 +404,20 @@ export function drawReceiptCanvas(
     ctx.fillStyle = INK;
     ctx.fillText(`${currency}${item.lineTotal.toFixed(2)}`, C_AMT, numY);
 
+    let extraY = numY;
     if (item.sizeText) {
+      extraY += 12;
       ctx.font = `10px ${FONT}`;
       ctx.fillStyle = MUTED;
       ctx.textAlign = 'left';
-      ctx.fillText(item.sizeText, PADX, numY + 12);
+      ctx.fillText(item.sizeText, PADX, extraY);
+    }
+    if (item.discText) {
+      extraY += 12;
+      ctx.font = `10px ${FONT}`;
+      ctx.fillStyle = SAVE;
+      ctx.textAlign = 'left';
+      ctx.fillText(item.discText, PADX, extraY);
     }
     y += item.rowH;
   });
@@ -394,7 +435,28 @@ export function drawReceiptCanvas(
   ctx.fillText(`${currency}${subtotalVal.toFixed(2)}`, C_AMT, y);
   y += LH;
 
-  if (hasDisc) {
+  if (hasSplitDisc) {
+    ctx.fillStyle = SAVE;
+    ctx.textAlign = 'left';
+    ctx.fillText('ITEM DISC', C_RATE - 82, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(`- ${currency}${itemDiscTotal.toFixed(2)}`, C_AMT, y);
+    y += LH;
+
+    ctx.textAlign = 'left';
+    ctx.fillText('EXTRA DISC', C_RATE - 82, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(`- ${currency}${extraDiscTotal.toFixed(2)}`, C_AMT, y);
+    y += LH;
+
+    ctx.font = `bold 11px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('TOTAL DISC', C_RATE - 82, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(`- ${currency}${discountVal.toFixed(2)}`, C_AMT, y);
+    ctx.font = `11px ${FONT}`;
+    y += LH;
+  } else if (hasDisc) {
     ctx.fillStyle = SAVE;
     ctx.textAlign = 'left';
     ctx.fillText('DISCOUNT', C_RATE - 82, y);
@@ -414,6 +476,24 @@ export function drawReceiptCanvas(
   ctx.fillText(`${currency}${Number(sale.total || 0).toFixed(2)}`, C_AMT, y + 14);
   y += 36;
 
+  if (isCreditSale) {
+    ctx.font = `11px ${FONT}`;
+    ctx.fillStyle = MUTED;
+    ctx.textAlign = 'left';
+    ctx.fillText('PAID NOW', PADX, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${currency}${amountPaidVal.toFixed(2)}`, C_AMT, y);
+    y += LH;
+
+    ctx.font = `bold 11px ${FONT}`;
+    ctx.fillStyle = INK;
+    ctx.textAlign = 'left';
+    ctx.fillText('KAATHA DUE', PADX, y);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${currency}${amountDueVal.toFixed(2)}`, C_AMT, y);
+    y += LH;
+  }
+
   thickSep();
 
   // Customer info
@@ -430,6 +510,15 @@ export function drawReceiptCanvas(
       ctx.fillText(`${lbl} ${String(sale.customer_phone).trim()}`, WIDTH / 2, y);
       y += LH;
     }
+    dSep();
+  }
+
+  if (hasNote) {
+    ctx.font = `10px ${FONT}`;
+    ctx.fillStyle = MUTED;
+    ctx.textAlign = 'center';
+    ctx.fillText(`NOTE : ${noteText.slice(0, 42).toUpperCase()}`, WIDTH / 2, y);
+    y += LH;
     dSep();
   }
 

@@ -12,18 +12,25 @@ export interface SalePaymentBreakdown {
   cash: number;
   upi: number;
   card: number;
+  kaatha: number;
 }
 
 export interface ExportableSaleRecord {
   saleId: string;
   total: number;
   subtotal?: number;
+  item_discount_total?: number;
+  overall_discount?: number;
   discount?: number;
   cogs?: number;
   gross_profit?: number;
   profit_margin_pct?: number;
   payment_mode?: string;
-  payment_split?: { cash?: number; upi?: number; card?: number } | null;
+  payment_split?: { cash?: number; upi?: number; card?: number; kaatha?: number } | null;
+  payment_status?: 'paid' | 'partial' | 'unpaid';
+  amount_paid?: number;
+  amount_due?: number;
+  note?: string | null;
   customer_name?: string | null;
   customer_phone?: string | null;
   items?: ExportableSaleItem[];
@@ -43,18 +50,33 @@ export function sanitizeSpreadsheetCell(value: string | number | null | undefine
 export function getSalePaymentBreakdown(sale: {
   total?: number;
   payment_mode?: string;
-  payment_split?: { cash?: number; upi?: number; card?: number } | null;
+  payment_split?: { cash?: number; upi?: number; card?: number; kaatha?: number } | null;
+  amount_paid?: number;
+  amount_due?: number;
 }): SalePaymentBreakdown {
   const total = +Number(sale.total || 0).toFixed(2);
-  if (total <= 0) return { cash: 0, upi: 0, card: 0 };
+  if (total <= 0) return { cash: 0, upi: 0, card: 0, kaatha: 0 };
 
   const mode = String(sale.payment_mode || 'cash')
     .trim()
     .toLowerCase();
 
-  if (mode === 'upi') return { cash: 0, upi: total, card: 0 };
-  if (mode === 'card') return { cash: 0, upi: 0, card: total };
-  if (mode === 'cash') return { cash: total, upi: 0, card: 0 };
+  if (mode === 'upi') return { cash: 0, upi: total, card: 0, kaatha: 0 };
+  if (mode === 'card') return { cash: 0, upi: 0, card: total, kaatha: 0 };
+  if (mode === 'cash') return { cash: total, upi: 0, card: 0, kaatha: 0 };
+
+  if (mode === 'kaatha') {
+    const split = sale.payment_split || {};
+    const cash = Math.max(0, +Number(split.cash || 0).toFixed(2));
+    const upi = Math.max(0, +Number(split.upi || 0).toFixed(2));
+    const card = Math.max(0, +Number(split.card || 0).toFixed(2));
+    const paidSum = +(cash + upi + card).toFixed(2);
+    const due =
+      sale.amount_due != null
+        ? Math.max(0, +Number(sale.amount_due).toFixed(2))
+        : Math.max(0, +(total - paidSum).toFixed(2));
+    return { cash, upi, card, kaatha: due };
+  }
 
   if (mode === 'split' && sale.payment_split) {
     const rawCash = Math.max(0, +Number(sale.payment_split.cash || 0).toFixed(2));
@@ -66,22 +88,22 @@ export function getSalePaymentBreakdown(sale: {
       if (Math.abs(rawSum - total) <= 0.01) {
         const diff = +(total - rawSum).toFixed(2);
         if (rawCash >= rawUpi && rawCash >= rawCard) {
-          return { cash: +(rawCash + diff).toFixed(2), upi: rawUpi, card: rawCard };
+          return { cash: +(rawCash + diff).toFixed(2), upi: rawUpi, card: rawCard, kaatha: 0 };
         }
         if (rawUpi >= rawCard) {
-          return { cash: rawCash, upi: +(rawUpi + diff).toFixed(2), card: rawCard };
+          return { cash: rawCash, upi: +(rawUpi + diff).toFixed(2), card: rawCard, kaatha: 0 };
         }
-        return { cash: rawCash, upi: rawUpi, card: +(rawCard + diff).toFixed(2) };
+        return { cash: rawCash, upi: rawUpi, card: +(rawCard + diff).toFixed(2), kaatha: 0 };
       }
       const scale = total / rawSum;
       const c = +(rawCash * scale).toFixed(2);
       const u = +(rawUpi * scale).toFixed(2);
       const k = +(total - c - u).toFixed(2);
-      return { cash: c, upi: u, card: k };
+      return { cash: c, upi: u, card: k, kaatha: 0 };
     }
   }
 
-  return { cash: total, upi: 0, card: 0 };
+  return { cash: total, upi: 0, card: 0, kaatha: 0 };
 }
 
 function formatSaleDate(ts: ExportableSaleRecord['timestamp']): string {
@@ -113,14 +135,19 @@ export function buildSalesExportRows(
       Date: sanitizeSpreadsheetCell(dateVal),
       Customer: sanitizeSpreadsheetCell(s.customer_name || 'Walk-in'),
       'Payment Mode': sanitizeSpreadsheetCell((s.payment_mode || 'cash').toUpperCase()),
+      'Payment Status': sanitizeSpreadsheetCell((s.payment_status || (payment.kaatha > 0 ? 'partial' : 'paid')).toUpperCase()),
       Items: sanitizeSpreadsheetCell(itemsSummary),
       Qty: totalQty,
       Subtotal: subtotalVal,
+      'Item Discounts': Number(s.item_discount_total || 0),
+      'Extra Discount': Number(s.overall_discount || 0),
       Discount: discountVal,
       Total: totalVal,
       Cash: payment.cash,
       UPI: payment.upi,
       Card: payment.card,
+      'Kaatha Due': payment.kaatha,
+      Note: sanitizeSpreadsheetCell(s.note || ''),
     };
 
     if (options.includePii) {

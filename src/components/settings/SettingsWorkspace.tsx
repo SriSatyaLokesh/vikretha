@@ -47,6 +47,11 @@ export interface SettingsWorkspaceProps {
   onSaveShopIdentity?: (shopName: string) => Promise<void> | void;
   onSaveGstDefaults?: (purchaseGstPct: number, sellingGstPct: number) => Promise<void> | void;
   onSaveAccessMode?: (accessMode: 'invite_only' | 'request_access') => Promise<void> | void;
+  onSaveKaathaSettings?: (settings: {
+    kaathaEnabled: boolean;
+    kaathaRequirePhone: boolean;
+    kaathaRequireNote: boolean;
+  }) => Promise<void> | void;
   onSaveReceiptBranding?: (logoUrl: string, receiptFooter: string) => Promise<void> | void;
   onSaveLoginBranding?: (tagline: string, desc: string, features: string) => Promise<void> | void;
   onAddStaff?: (email: string, role: AssignableRole) => Promise<void> | void;
@@ -85,6 +90,7 @@ export function SettingsWorkspace({
   onSaveShopIdentity,
   onSaveGstDefaults,
   onSaveAccessMode,
+  onSaveKaathaSettings,
   onSaveReceiptBranding,
   onSaveLoginBranding,
   onAddStaff,
@@ -126,6 +132,9 @@ export function SettingsWorkspace({
   const [accessModeInput, setAccessModeInput] = useState<'invite_only' | 'request_access'>(
     configDoc.accessMode === 'request_access' ? 'request_access' : 'invite_only',
   );
+  const [kaathaEnabledInput, setKaathaEnabledInput] = useState(Boolean(configDoc.kaathaEnabled));
+  const [kaathaRequirePhoneInput, setKaathaRequirePhoneInput] = useState(Boolean(configDoc.kaathaRequirePhone));
+  const [kaathaRequireNoteInput, setKaathaRequireNoteInput] = useState(Boolean(configDoc.kaathaRequireNote));
   const [logoUrlInput, setLogoUrlInput] = useState(configDoc.receiptLogoUrl || '');
   const [receiptFooterInput, setReceiptFooterInput] = useState(configDoc.receiptFooter || '');
   const [loginTaglineInput, setLoginTaglineInput] = useState(configDoc.loginTagline || '');
@@ -141,6 +150,9 @@ export function SettingsWorkspace({
     setPurchaseGstInput(String(configDoc.purchaseGstPct ?? 5));
     setSellingGstInput(String(configDoc.sellingGstPct ?? 5));
     setAccessModeInput(configDoc.accessMode === 'request_access' ? 'request_access' : 'invite_only');
+    setKaathaEnabledInput(Boolean(configDoc.kaathaEnabled));
+    setKaathaRequirePhoneInput(Boolean(configDoc.kaathaRequirePhone));
+    setKaathaRequireNoteInput(Boolean(configDoc.kaathaRequireNote));
     setLogoUrlInput(configDoc.receiptLogoUrl || '');
     setReceiptFooterInput(configDoc.receiptFooter || '');
     setLoginTaglineInput(configDoc.loginTagline || '');
@@ -151,6 +163,9 @@ export function SettingsWorkspace({
     configDoc.purchaseGstPct,
     configDoc.sellingGstPct,
     configDoc.accessMode,
+    configDoc.kaathaEnabled,
+    configDoc.kaathaRequirePhone,
+    configDoc.kaathaRequireNote,
     configDoc.receiptLogoUrl,
     configDoc.receiptFooter,
     configDoc.loginTagline,
@@ -471,6 +486,90 @@ export function SettingsWorkspace({
                   }}
                 >
                   {savingSection === 'access' ? 'Saving…' : 'Save'}
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Kaatha (Credit / Pay Later)</CardTitle>
+              <CardDescription>
+                Allow cashiers to mark sales as full or partial Kaatha for this shop only.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-border p-3.5">
+                <div className="flex flex-col gap-0.5">
+                  <Label htmlFor="kaatha-enabled-switch" className="text-sm font-semibold">
+                    Enable Kaatha sales
+                  </Label>
+                  <span className="text-xs text-muted-foreground">
+                    Adds the Kaatha payment option on the New Sale screen. Customer name is always mandatory.
+                  </span>
+                </div>
+                <Switch
+                  id="kaatha-enabled-switch"
+                  checked={kaathaEnabledInput}
+                  onCheckedChange={setKaathaEnabledInput}
+                />
+              </div>
+
+              {kaathaEnabledInput && (
+                <div className="flex flex-col gap-2.5 pl-1">
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-border p-3">
+                    <div className="flex flex-col gap-0.5">
+                      <Label htmlFor="kaatha-require-phone-switch" className="text-sm font-medium">
+                        Require customer mobile number
+                      </Label>
+                      <span className="text-xs text-muted-foreground">
+                        When off, mobile number is optional on Kaatha sales.
+                      </span>
+                    </div>
+                    <Switch
+                      id="kaatha-require-phone-switch"
+                      checked={kaathaRequirePhoneInput}
+                      onCheckedChange={setKaathaRequirePhoneInput}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 rounded-xl border border-border p-3">
+                    <div className="flex flex-col gap-0.5">
+                      <Label htmlFor="kaatha-require-note-switch" className="text-sm font-medium">
+                        Require sale note
+                      </Label>
+                      <span className="text-xs text-muted-foreground">
+                        When off, sale note is optional on Kaatha sales.
+                      </span>
+                    </div>
+                    <Switch
+                      id="kaatha-require-note-switch"
+                      checked={kaathaRequireNoteInput}
+                      onCheckedChange={setKaathaRequireNoteInput}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <Button
+                  type="button"
+                  id="save-kaatha-settings"
+                  disabled={savingSection === 'kaatha'}
+                  onClick={async () => {
+                    setSavingSection('kaatha');
+                    try {
+                      await onSaveKaathaSettings?.({
+                        kaathaEnabled: kaathaEnabledInput,
+                        kaathaRequirePhone: kaathaRequirePhoneInput,
+                        kaathaRequireNote: kaathaRequireNoteInput,
+                      });
+                    } finally {
+                      setSavingSection(null);
+                    }
+                  }}
+                >
+                  {savingSection === 'kaatha' ? 'Saving…' : 'Save'}
                 </Button>
               </div>
             </CardContent>

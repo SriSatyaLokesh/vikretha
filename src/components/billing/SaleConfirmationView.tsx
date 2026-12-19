@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Plus, Receipt } from 'lucide-react';
+import type { PaymentMode, PaymentSplit, PaymentStatus } from '@/lib/sale-math';
 import { cn, formatCurrency } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -8,8 +9,11 @@ export interface CompletedSaleSummary {
   saleId: string;
   total: number;
   itemCount: number;
-  paymentMode: 'cash' | 'upi' | 'card' | 'split';
-  paymentSplit: { cash: number; upi: number; card: number } | null;
+  paymentMode: PaymentMode;
+  paymentSplit: PaymentSplit | null;
+  paymentStatus?: PaymentStatus;
+  amountPaid?: number;
+  amountDue?: number;
 }
 
 export interface SaleConfirmationViewProps {
@@ -26,6 +30,7 @@ const PAY_LABELS: Record<string, string> = {
   upi: 'UPI',
   card: 'Card',
   split: 'Split',
+  kaatha: 'Kaatha',
 };
 
 function formatPaymentBreakdown(
@@ -33,7 +38,7 @@ function formatPaymentBreakdown(
   currency: string,
   locale: string,
 ): string {
-  if (sale.paymentMode === 'split' && sale.paymentSplit) {
+  if ((sale.paymentMode === 'split' || sale.paymentMode === 'kaatha') && sale.paymentSplit) {
     const parts: string[] = [];
     if (sale.paymentSplit.cash > 0) {
       parts.push(`${formatCurrency(sale.paymentSplit.cash, currency, locale)} Cash`);
@@ -43,6 +48,9 @@ function formatPaymentBreakdown(
     }
     if (sale.paymentSplit.card > 0) {
       parts.push(`${formatCurrency(sale.paymentSplit.card, currency, locale)} Card`);
+    }
+    if ((sale.paymentSplit.kaatha ?? 0) > 0) {
+      parts.push(`${formatCurrency(sale.paymentSplit.kaatha ?? 0, currency, locale)} Kaatha Due`);
     }
     if (parts.length > 0) return parts.join(' + ');
   }
@@ -74,6 +82,9 @@ export function SaleConfirmationView({
   }, [sale.saleId, subscribeSaleSync]);
 
   const payBadgeText = formatPaymentBreakdown(sale, currency, locale);
+  const amountDue = Number(sale.amountDue ?? 0);
+  const isCreditSale = amountDue > 0.009;
+  const amountPaid = sale.amountPaid != null ? Number(sale.amountPaid) : Math.max(0, sale.total - amountDue);
 
   return (
     <section
@@ -95,18 +106,30 @@ export function SaleConfirmationView({
 
       <div className="w-full rounded-2xl border border-primary/20 bg-primary-soft/50 px-8 py-5">
         <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-primary">
-          Total Collected
+          {isCreditSale ? 'Total Payable' : 'Total Collected'}
         </p>
         <p className="tabular-nums text-4xl font-extrabold leading-tight text-foreground">
           {formatCurrency(sale.total, currency, locale)}
         </p>
+        {isCreditSale && (
+          <div className="mt-2.5 flex items-center justify-center gap-3 text-xs font-semibold">
+            <span className="tabular-nums text-status-success-fg">
+              Paid: {formatCurrency(amountPaid, currency, locale)}
+            </span>
+            <span className="text-muted-foreground">·</span>
+            <span className="tabular-nums text-status-warning-fg">
+              Kaatha Due: {formatCurrency(amountDue, currency, locale)}
+            </span>
+          </div>
+        )}
         <p className="mt-1 text-xs text-muted-foreground">
           {sale.itemCount} item{sale.itemCount !== 1 ? 's' : ''}
         </p>
       </div>
 
       <div className="rounded-lg border border-border bg-card px-3.5 py-1.5 text-sm text-muted-foreground">
-        Paid via: <strong className="text-foreground">{payBadgeText}</strong>
+        {isCreditSale ? 'Payment: ' : 'Paid via: '}
+        <strong className="text-foreground">{payBadgeText}</strong>
       </div>
 
       <Badge

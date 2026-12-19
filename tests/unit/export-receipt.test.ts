@@ -8,10 +8,10 @@ import { drawReceiptCanvas } from '@/lib/receipt-canvas';
 
 describe('Step 1: export-xlsx & receipt-canvas', () => {
   it('reconciles cash, upi, card, and split payment breakdowns accurately', () => {
-    expect(getSalePaymentBreakdown({ total: 500, payment_mode: 'cash' })).toEqual({ cash: 500, upi: 0, card: 0 });
-    expect(getSalePaymentBreakdown({ total: 500, payment_mode: 'upi' })).toEqual({ cash: 0, upi: 500, card: 0 });
-    expect(getSalePaymentBreakdown({ total: 500, payment_mode: 'card' })).toEqual({ cash: 0, upi: 0, card: 500 });
-    expect(getSalePaymentBreakdown({ total: 0, payment_mode: 'upi' })).toEqual({ cash: 0, upi: 0, card: 0 });
+    expect(getSalePaymentBreakdown({ total: 500, payment_mode: 'cash' })).toEqual({ cash: 500, upi: 0, card: 0, kaatha: 0 });
+    expect(getSalePaymentBreakdown({ total: 500, payment_mode: 'upi' })).toEqual({ cash: 0, upi: 500, card: 0, kaatha: 0 });
+    expect(getSalePaymentBreakdown({ total: 500, payment_mode: 'card' })).toEqual({ cash: 0, upi: 0, card: 500, kaatha: 0 });
+    expect(getSalePaymentBreakdown({ total: 0, payment_mode: 'upi' })).toEqual({ cash: 0, upi: 0, card: 0, kaatha: 0 });
 
     // Rounding penny adjustment goes to largest split bucket
     expect(
@@ -20,7 +20,7 @@ describe('Step 1: export-xlsx & receipt-canvas', () => {
         payment_mode: 'split',
         payment_split: { cash: 60, upi: 39.99, card: 0 },
       }),
-    ).toEqual({ cash: 60.01, upi: 39.99, card: 0 });
+    ).toEqual({ cash: 60.01, upi: 39.99, card: 0, kaatha: 0 });
 
     // Proportional scaling after bill amendment
     expect(
@@ -29,7 +29,7 @@ describe('Step 1: export-xlsx & receipt-canvas', () => {
         payment_mode: 'split',
         payment_split: { cash: 50, upi: 50, card: 0 },
       }),
-    ).toEqual({ cash: 100, upi: 100, card: 0 });
+    ).toEqual({ cash: 100, upi: 100, card: 0, kaatha: 0 });
   });
 
   it('builds sales export rows with split columns, margin %, and PII/profit redaction', () => {
