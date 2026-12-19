@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Pencil, Plus, Receipt, Search, Trash2, User } from 'lucide-react';
 import type { BatchAllocation, InventoryItemRecord } from '@/lib/costing';
+import type { SettlementMode } from '@/lib/sale-math';
 import { formatCurrency } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -47,6 +49,13 @@ export interface AmendSalePayload {
   total: number;
 }
 
+export interface SettleKaathaPayload {
+  sale: ExtendedSaleRecord;
+  amount: number;
+  mode: SettlementMode;
+  note: string | null;
+}
+
 export interface SaleDetailSheetProps {
   sale: ExtendedSaleRecord | null;
   open: boolean;
@@ -61,6 +70,7 @@ export interface SaleDetailSheetProps {
   onResolveCustomerId?: (phone: string) => Promise<string | null>;
   onLoadInventory?: () => Promise<InventoryItemRecord[]>;
   onSaveAmendedSale?: (saleDocId: string, payload: AmendSalePayload) => Promise<ExtendedSaleRecord | void>;
+  onSettleKaatha?: (saleDocId: string, payload: SettleKaathaPayload) => Promise<ExtendedSaleRecord | void>;
 }
 
 interface EditableRow {
@@ -107,12 +117,20 @@ export function SaleDetailSheet({
   onResolveCustomerId,
   onLoadInventory,
   onSaveAmendedSale,
+  onSettleKaatha,
 }: SaleDetailSheetProps) {
   const [editOpen, setEditOpen] = useState(false);
   const [editRows, setEditRows] = useState<EditableRow[]>([]);
   const [editDiscount, setEditDiscount] = useState('0');
   const [editError, setEditError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [settleOpen, setSettleOpen] = useState(false);
+  const [settleAmount, setSettleAmount] = useState('');
+  const [settleMode, setSettleMode] = useState<SettlementMode>('cash');
+  const [settleNote, setSettleNote] = useState('');
+  const [settleErr, setSettleErr] = useState('');
+  const [settling, setSettling] = useState(false);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -129,6 +147,11 @@ export function SaleDetailSheet({
     setEditError('');
     setEditRows((sale.items || []).map((it, idx) => toEditableRow(it, idx)));
     setEditDiscount(String(sale.discount ?? 0));
+    setSettleOpen(false);
+    setSettleAmount(sale.amount_due && sale.amount_due > 0 ? String(sale.amount_due) : '');
+    setSettleMode('cash');
+    setSettleNote('');
+    setSettleErr('');
   }, [sale]);
 
   const editTotals = useMemo(() => {
@@ -269,6 +292,13 @@ export function SaleDetailSheet({
 
   const docId = getSaleDocId(sale);
   const displaySaleId = getSaleDisplayId(sale);
+  const amountDue = Number(sale.amount_due ?? 0);
+  const isCreditDue = amountDue > 0.009;
+  const amountPaid =
+    sale.amount_paid != null ? Number(sale.amount_paid) : Math.max(0, Number(sale.total || 0) - amountDue);
+  const itemDiscTotal = Number(sale.item_discount_total ?? 0);
+  const extraDiscTotal = Number(sale.overall_discount ?? 0);
+  const settlements = Array.isArray(sale.settlements) ? sale.settlements : [];
   const hasCostInfo =
     canViewCostPrice &&
     ((sale.items || []).some((item) => item.purchase_price != null || item.line_profit != null) ||
@@ -392,7 +422,15 @@ export function SaleDetailSheet({
 
                 return (
                   <tr key={`${item.item_id || item.name || 'item'}-${idx}`}>
-                    <td className="px-3 py-2 font-medium">{item.name || ''}</td>
+                    <td className="px-3 py-2 font-medium">
+                      <div>{item.name || ''}</div>
+                      {(item.discount_amount ?? 0) > 0 && (
+                        <div className="tabular-nums text-[11px] font-normal text-status-success-fg">
+                          Disc: -{formatCurrency(item.discount_amount || 0, currency, locale)}
+                          {item.discount_pct ? ` (${item.discount_pct}%)` : ''}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-2 py-2 text-center text-muted-foreground">
                       {item.size_label || '—'}
                     </td>
@@ -432,16 +470,43 @@ export function SaleDetailSheet({
                   {formatCurrency(sale.subtotal ?? sale.total, currency, locale)}
                 </td>
               </tr>
-              {Number(sale.discount || 0) > 0 && (
+              {itemDiscTotal > 0 && extraDiscTotal > 0 ? (
+                <>
+                  <tr>
+                    <td colSpan={colSpanCount} className="px-3 py-1 text-right text-status-success-fg">
+                      Item Discounts
+                    </td>
+                    <td className="px-3 py-1 text-right tabular-nums text-status-success-fg">
+                      -{formatCurrency(itemDiscTotal, currency, locale)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={colSpanCount} className="px-3 py-1 text-right text-status-success-fg">
+                      Extra Discount
+                    </td>
+                    <td className="px-3 py-1 text-right tabular-nums text-status-success-fg">
+                      -{formatCurrency(extraDiscTotal, currency, locale)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td colSpan={colSpanCount} className="px-3 py-1.5 text-right text-muted-foreground">
+                      Total Discount
+                    </td>
+                    <td className="px-3 py-1.5 text-right tabular-nums">
+                      -{formatCurrency(sale.discount || 0, currency, locale)}
+                    </td>
+                  </tr>
+                </>
+              ) : Number(sale.discount || 0) > 0 ? (
                 <tr>
                   <td colSpan={colSpanCount} className="px-3 py-1.5 text-right text-muted-foreground">
                     Discount
                   </td>
                   <td className="px-3 py-1.5 text-right tabular-nums">
-                    {formatCurrency(sale.discount || 0, currency, locale)}
+                    -{formatCurrency(sale.discount || 0, currency, locale)}
                   </td>
                 </tr>
-              )}
+              ) : null}
               <tr className="font-bold">
                 <td colSpan={colSpanCount} className="px-3 py-2 text-right">
                   Total
@@ -450,6 +515,26 @@ export function SaleDetailSheet({
                   {formatCurrency(sale.total, currency, locale)}
                 </td>
               </tr>
+              {(isCreditDue || sale.payment_mode === 'kaatha') && (
+                <>
+                  <tr className="text-xs text-muted-foreground">
+                    <td colSpan={colSpanCount} className="px-3 py-1 text-right">
+                      Paid
+                    </td>
+                    <td className="px-3 py-1 text-right tabular-nums text-status-success-fg">
+                      {formatCurrency(amountPaid, currency, locale)}
+                    </td>
+                  </tr>
+                  <tr className="text-xs font-semibold">
+                    <td colSpan={colSpanCount} className="px-3 py-1 text-right">
+                      Kaatha Due
+                    </td>
+                    <td className="px-3 py-1 text-right tabular-nums text-status-warning-fg">
+                      {formatCurrency(amountDue, currency, locale)}
+                    </td>
+                  </tr>
+                </>
+              )}
               {hasCostInfo && sale.cogs != null && (
                 <>
                   <tr className="border-t border-dashed border-border text-xs text-muted-foreground">
@@ -488,6 +573,170 @@ export function SaleDetailSheet({
             </tfoot>
           </table>
         </div>
+
+        {/* Sale Note & Kaatha Settlement */}
+        {sale.note && (
+          <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+            <strong className="text-foreground">Sale Note:</strong> {sale.note}
+          </div>
+        )}
+
+        {(isCreditDue || settlements.length > 0 || sale.payment_mode === 'kaatha') && (
+          <div className="flex flex-col gap-2.5 rounded-xl border border-status-warning-fg/30 bg-status-warning-bg/20 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wide text-foreground">
+                  Kaatha Status
+                </span>
+                <Badge variant={isCreditDue ? 'warning' : 'success'}>
+                  {isCreditDue ? (amountPaid > 0 ? 'Partial' : 'Unpaid') : 'Settled'}
+                </Badge>
+              </div>
+              {isCreditDue && onSettleKaatha && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSettleOpen((prev) => !prev);
+                    setSettleAmount(String(amountDue));
+                    setSettleErr('');
+                  }}
+                >
+                  {settleOpen ? 'Cancel' : 'Record Settlement'}
+                </Button>
+              )}
+            </div>
+
+            {settleOpen && isCreditDue && onSettleKaatha && (
+              <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="settle-amount" className="text-xs">
+                      Amount ({currency})
+                    </Label>
+                    <Input
+                      id="settle-amount"
+                      type="number"
+                      min="0.01"
+                      max={amountDue}
+                      step="0.01"
+                      value={settleAmount}
+                      onChange={(e) => setSettleAmount(e.target.value)}
+                      className="min-h-9 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Label htmlFor="settle-mode" className="text-xs">
+                      Payment Mode
+                    </Label>
+                    <select
+                      id="settle-mode"
+                      value={settleMode}
+                      onChange={(e) => setSettleMode(e.target.value as SettlementMode)}
+                      className="min-h-9 rounded-lg border border-input bg-card px-2.5 py-1 text-xs text-card-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <option value="cash">Cash</option>
+                      <option value="upi">UPI</option>
+                      <option value="card">Card</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="settle-note" className="text-xs">
+                    Note (Optional)
+                  </Label>
+                  <Input
+                    id="settle-note"
+                    placeholder="e.g. Received via GPay"
+                    value={settleNote}
+                    onChange={(e) => setSettleNote(e.target.value)}
+                    className="min-h-9 text-xs"
+                  />
+                </div>
+                {settleErr && (
+                  <Alert variant="destructive">
+                    <AlertDescription className="text-xs">{settleErr}</AlertDescription>
+                  </Alert>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setSettleAmount(String(amountDue))}
+                  >
+                    Fill full due ({formatCurrency(amountDue, currency, locale)})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={settling}
+                    onClick={async () => {
+                      const amt = Number.parseFloat(settleAmount);
+                      if (Number.isNaN(amt) || amt <= 0) {
+                        setSettleErr('Enter a valid amount greater than 0.');
+                        return;
+                      }
+                      if (amt > amountDue + 0.01) {
+                        setSettleErr(`Amount cannot exceed due balance (${formatCurrency(amountDue, currency, locale)}).`);
+                        return;
+                      }
+                      setSettleErr('');
+                      setSettling(true);
+                      try {
+                        await onSettleKaatha(docId, {
+                          sale,
+                          amount: Math.min(amt, amountDue),
+                          mode: settleMode,
+                          note: settleNote.trim() || null,
+                        });
+                        setSettleOpen(false);
+                        setSettleNote('');
+                      } catch (err) {
+                        setSettleErr((err as Error).message || 'Could not record settlement.');
+                      } finally {
+                        setSettling(false);
+                      }
+                    }}
+                  >
+                    {settling ? 'Saving…' : 'Save Settlement'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {settlements.length > 0 && (
+              <div className="flex flex-col gap-1 border-t border-border/60 pt-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Settlement History
+                </span>
+                <ul className="flex flex-col gap-1 text-xs">
+                  {settlements.map((st, idx) => (
+                    <li
+                      key={`${st.settled_at}-${idx}`}
+                      className="flex items-start justify-between gap-2 rounded-md bg-background/70 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-foreground">
+                          {st.mode.toUpperCase()} · {formatShortDateTime(st.settled_at, locale)}
+                        </p>
+                        {(st.note || st.settled_by) && (
+                          <p className="truncate text-[11px] text-muted-foreground">
+                            {[st.note, st.settled_by ? `by ${st.settled_by}` : null].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <span className="shrink-0 tabular-nums font-semibold text-status-success-fg">
+                        +{formatCurrency(st.amount, currency, locale)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2">

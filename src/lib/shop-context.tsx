@@ -16,6 +16,9 @@ export interface ShopDocConfig extends ShopRBACConfig {
   accessMode?: 'invite_only' | 'request_access' | string;
   theme?: string;
   whatsapp_number?: string;
+  kaathaEnabled?: boolean;
+  kaathaRequirePhone?: boolean;
+  kaathaRequireNote?: boolean;
 }
 
 export interface ShopConfigContextValue {
@@ -26,6 +29,9 @@ export interface ShopConfigContextValue {
   sellingGstPct: number;
   receiptFooter: string;
   accessMode: 'invite_only' | 'request_access';
+  kaathaEnabled: boolean;
+  kaathaRequirePhone: boolean;
+  kaathaRequireNote: boolean;
   refreshShopDoc: () => Promise<ShopDocConfig>;
   updateShopDocLocal: (patch: Partial<ShopDocConfig>) => void;
   setShopDoc: (doc: ShopDocConfig) => void;
@@ -44,6 +50,9 @@ export function deriveShopMeta(shopDoc: ShopDocConfig, staticCfg: ShopConfig) {
   const receiptFooter = String(shopDoc.receiptFooter || staticCfg.RECEIPT_FOOTER || '').trim();
   const accessMode: 'invite_only' | 'request_access' =
     shopDoc.accessMode === 'request_access' ? 'request_access' : 'invite_only';
+  const kaathaEnabled = Boolean(shopDoc.kaathaEnabled);
+  const kaathaRequirePhone = Boolean(shopDoc.kaathaRequirePhone);
+  const kaathaRequireNote = Boolean(shopDoc.kaathaRequireNote);
 
   return {
     shopName,
@@ -52,6 +61,9 @@ export function deriveShopMeta(shopDoc: ShopDocConfig, staticCfg: ShopConfig) {
     sellingGstPct,
     receiptFooter,
     accessMode,
+    kaathaEnabled,
+    kaathaRequirePhone,
+    kaathaRequireNote,
   };
 }
 

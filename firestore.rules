@@ -147,6 +147,19 @@ service cloud.firestore {
             'editedAt', 'editedBy', 'originalTotal', 'amendedTotal'])
         && request.resource.data.total >= 0
         && request.resource.data.amendedTotal >= 0;
+
+      // Kaatha settlement (installments / full payoff).
+      // Only payment tracking fields can be modified; bill items & totals stay immutable.
+      allow update: if (hasPermission(shopId, 'sales.amend', false, false, false, false)
+          || hasPermission(shopId, 'billing.create', true, false, true, false)
+          || hasPermission(shopId, 'reports.view', true, false, false, true))
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['amount_paid', 'amount_due', 'payment_status', 'payment_split', 'settlements'])
+        && request.resource.data.amount_due >= 0
+        && request.resource.data.amount_paid >= 0
+        && request.resource.data.amount_due <= resource.data.total
+        && request.resource.data.payment_status in ['paid', 'partial', 'unpaid'];
+
       allow delete: if false;
     }
 

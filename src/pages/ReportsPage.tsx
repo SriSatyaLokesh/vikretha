@@ -38,13 +38,14 @@ import {
 } from '@/lib/export-xlsx';
 import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import { can, type RBACContext } from '@/lib/rbac';
+import { computeSettlementUpdate } from '@/lib/sale-math';
 import type { ExtendedSaleRecord } from '@/components/reports/report-helpers';
 import {
   ReportsWorkspace,
   type ReportsQueryFilterState,
   type ReportsTabKey,
 } from '@/components/reports/ReportsWorkspace';
-import type { AmendSalePayload } from '@/components/reports/SaleDetailSheet';
+import type { AmendSalePayload, SettleKaathaPayload } from '@/components/reports/SaleDetailSheet';
 
 export function ReportsPage({ rbac }: { rbac: RBACContext }) {
   const { tab, customerId } = useParams<{ tab?: string; customerId?: string }>();
@@ -384,6 +385,49 @@ export function ReportsPage({ rbac }: { rbac: RBACContext }) {
     else if (next === 'batches') navigate('/reports/batches');
   }
 
+  async function handleSettleKaatha(
+    saleDocId: string,
+    payload: SettleKaathaPayload,
+  ): Promise<ExtendedSaleRecord> {
+    const db = getFirebaseDb();
+    const auth = getFirebaseAuth();
+    const result = computeSettlementUpdate(
+      payload.sale,
+      payload.amount,
+      payload.mode,
+      payload.note,
+      auth.currentUser?.email ?? null,
+    );
+
+    await updateDoc(doc(db, 'shops', cfg.SHOP_ID, 'sales', saleDocId), {
+      amount_paid: result.amountPaid,
+      amount_due: result.amountDue,
+      payment_status: result.paymentStatus,
+      payment_split: result.paymentSplit,
+      settlements: result.settlements,
+    });
+
+    const updatedSale: ExtendedSaleRecord = {
+      ...payload.sale,
+      amount_paid: result.amountPaid,
+      amount_due: result.amountDue,
+      payment_status: result.paymentStatus,
+      payment_split: result.paymentSplit,
+      settlements: result.settlements,
+    };
+
+    setSales((prev) =>
+      prev.map((s) => ((s.docId || s.saleId) === saleDocId ? updatedSale : s)),
+    );
+
+    toast.success(
+      result.paymentStatus === 'paid'
+        ? `Kaatha bill ${payload.sale.saleId} fully settled`
+        : `Settlement recorded for ${payload.sale.saleId}`,
+    );
+    return updatedSale;
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-bold tracking-tight">Sales Reports</h1>
@@ -423,6 +467,7 @@ export function ReportsPage({ rbac }: { rbac: RBACContext }) {
         onOpenInventoryBatches={() => navigate('/inventory/batches')}
         onLoadInventory={handleLoadInventory}
         onSaveAmendedSale={handleSaveAmendedSale}
+        onSettleKaatha={handleSettleKaatha}
       />
     </div>
   );

@@ -29,7 +29,7 @@ import {
   type DatePresetKey,
   type ExtendedSaleRecord,
 } from './report-helpers';
-import { SaleDetailSheet, type AmendSalePayload } from './SaleDetailSheet';
+import { SaleDetailSheet, type AmendSalePayload, type SettleKaathaPayload } from './SaleDetailSheet';
 
 export type ReportsTabKey = 'sales' | 'customers' | 'batches';
 export type SalesSortKey =
@@ -94,6 +94,10 @@ export interface ReportsWorkspaceProps {
     saleDocId: string,
     payload: AmendSalePayload,
   ) => Promise<ExtendedSaleRecord | void>;
+  onSettleKaatha?: (
+    saleDocId: string,
+    payload: SettleKaathaPayload,
+  ) => Promise<ExtendedSaleRecord | void>;
 }
 
 const PRESET_LABELS: Record<DatePresetKey, string> = {
@@ -104,11 +108,12 @@ const PRESET_LABELS: Record<DatePresetKey, string> = {
   last30: 'Last 30 days',
 };
 
-const PAY_LABELS: Record<'cash' | 'upi' | 'card' | 'split', string> = {
+const PAY_LABELS: Record<'cash' | 'upi' | 'card' | 'split' | 'kaatha', string> = {
   cash: 'Cash',
   upi: 'UPI',
   card: 'Card',
   split: 'Split',
+  kaatha: 'Kaatha',
 };
 
 const SORT_CHIP_LABELS: Record<string, string> = {
@@ -165,6 +170,7 @@ export function ReportsWorkspace({
   onOpenInventoryBatches,
   onLoadInventory,
   onSaveAmendedSale,
+  onSettleKaatha,
 }: ReportsWorkspaceProps) {
   const defaultTab: ReportsTabKey = canViewSales
     ? 'sales'
@@ -186,7 +192,7 @@ export function ReportsWorkspace({
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const [customDateOpen, setCustomDateOpen] = useState(false);
 
-  const [payFilter, setPayFilter] = useState<'all' | 'cash' | 'upi' | 'card' | 'split'>('all');
+  const [payFilter, setPayFilter] = useState<'all' | 'cash' | 'upi' | 'card' | 'split' | 'kaatha'>('all');
   const [batchFilter, setBatchFilter] = useState('all');
   const [profitStatus, setProfitStatus] = useState<'all' | 'profit' | 'loss'>('all');
   const [sortOrder, setSortOrder] = useState<SalesSortKey>('newest');
@@ -375,8 +381,9 @@ export function ReportsWorkspace({
           String(s.sale_id || '').toLowerCase().includes(q) ||
           String(s.docId || '').toLowerCase().includes(q);
         const custMatch = String(s.customer_name || '').toLowerCase().includes(q);
+        const noteMatch = String(s.note || '').toLowerCase().includes(q);
         const phoneMatch = canSearchPhone && String(s.customer_phone || '').toLowerCase().includes(q);
-        if (!idMatch && !custMatch && !phoneMatch && !hasItemMatch) return false;
+        if (!idMatch && !custMatch && !noteMatch && !phoneMatch && !hasItemMatch) return false;
       }
 
       return true;
@@ -428,6 +435,7 @@ export function ReportsWorkspace({
     let cashTotal = 0;
     let upiTotal = 0;
     let cardTotal = 0;
+    let kaathaTotal = 0;
 
     for (const s of filtered) {
       totalRev += +(Number(s.total || 0).toFixed(2));
@@ -439,6 +447,7 @@ export function ReportsWorkspace({
       cashTotal += b.cash;
       upiTotal += b.upi;
       cardTotal += b.card;
+      kaathaTotal += b.kaatha;
     }
 
     totalRev = +totalRev.toFixed(2);
@@ -447,8 +456,9 @@ export function ReportsWorkspace({
     cashTotal = +cashTotal.toFixed(2);
     upiTotal = +upiTotal.toFixed(2);
     cardTotal = +cardTotal.toFixed(2);
+    kaathaTotal = +kaathaTotal.toFixed(2);
 
-    const diff = +(totalRev - (cashTotal + upiTotal + cardTotal)).toFixed(2);
+    const diff = +(totalRev - (cashTotal + upiTotal + cardTotal + kaathaTotal)).toFixed(2);
     if (Math.abs(diff) > 0) {
       cashTotal = +(cashTotal + diff).toFixed(2);
     }
@@ -463,6 +473,7 @@ export function ReportsWorkspace({
       cashTotal,
       upiTotal,
       cardTotal,
+      kaathaTotal,
       avg,
       marginPct,
     };
@@ -500,6 +511,11 @@ export function ReportsWorkspace({
               >
                 <Pencil className="size-3" aria-hidden="true" />
               </span>
+            )}
+            {(row.original.amount_due ?? 0) > 0.009 && (
+              <Badge variant="warning" className="px-1.5 py-0 text-[10px] font-sans">
+                Kaatha Due
+              </Badge>
             )}
           </span>
         ),
@@ -708,7 +724,7 @@ export function ReportsWorkspace({
               Payment
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {(['all', 'cash', 'upi', 'card', 'split'] as const).map((mode) => (
+              {(['all', 'cash', 'upi', 'card', 'split', 'kaatha'] as const).map((mode) => (
                 <Button
                   key={mode}
                   type="button"
@@ -1163,6 +1179,24 @@ export function ReportsWorkspace({
               </strong>
             </div>
           )}
+
+          {stats.kaathaTotal > 0 && (
+            <div className="flex min-w-28 flex-col gap-0.5 rounded-xl border border-status-warning-fg/30 bg-status-warning-bg/30 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-status-warning-fg">
+                  Kaatha Due
+                </span>
+                <InfoPopoverButton
+                  title="Pending Kaatha Balance"
+                  description="Unpaid amount remaining on credit / Kaatha sales matching your filters."
+                  formula="Σ(Remaining Due per Bill)"
+                />
+              </div>
+              <strong className="tabular-nums text-sm font-bold text-status-warning-fg">
+                {formatCurrency(stats.kaathaTotal, currency, locale)}
+              </strong>
+            </div>
+          )}
         </div>
       )}
 
@@ -1294,6 +1328,17 @@ export function ReportsWorkspace({
           }
           return updated;
         }}
+        onSettleKaatha={
+          onSettleKaatha
+            ? async (docId, payload) => {
+                const updated = await onSettleKaatha(docId, payload);
+                if (updated) {
+                  setSelectedSale(updated);
+                }
+                return updated;
+              }
+            : undefined
+        }
       />
     </div>
   );
