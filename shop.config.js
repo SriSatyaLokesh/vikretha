@@ -1,4 +1,4 @@
-﻿// ================================================================
+// ================================================================
 // VIKRETHA — SHOP CONFIGURATION
 // Edit this file to configure your shop. All settings in one place.
 // See README.md for setup instructions.
@@ -57,15 +57,15 @@ export const COLOR_THEME = 'gold';
  * Change COLOR_THEME above to switch the active palette.
  */
 export const THEME_PALETTES = [
-  { id: 'orange',    label: 'Orange',     primary: '#f97316', lightBg: '#f8fafc', darkBg: '#0f172a' },
-  { id: 'emerald',   label: 'Emerald',    primary: '#10b981', lightBg: '#f0fdf4', darkBg: '#052e16' },
-  { id: 'sky',       label: 'Sky',        primary: '#0ea5e9', lightBg: '#f0f9ff', darkBg: '#082f49' },
-  { id: 'violet',    label: 'Violet',     primary: '#7c3aed', lightBg: '#f5f3ff', darkBg: '#1e1b4b' },
-  { id: 'rose',      label: 'Rose',       primary: '#f43f5e', lightBg: '#fff1f2', darkBg: '#4c0519' },
-  { id: 'slate',     label: 'Slate',      primary: '#475569', lightBg: '#f8fafc', darkBg: '#0f172a' },
-  { id: 'gold',      label: 'Gold',       primary: '#d4af37', lightBg: '#fffdf0', darkBg: '#0f0c00' },
-  { id: 'trueblack', label: 'True Black', primary: '#d1d5db', lightBg: '#f8fafc', darkBg: '#000000' },
-  { id: 'warm',      label: 'Warm',       primary: '#e07b39', lightBg: '#fffdf7', darkBg: '#1a1208' },
-  { id: 'nord',      label: 'Nord',       primary: '#81a1c1', lightBg: '#eceff4', darkBg: '#2e3440' },
-  { id: 'sepia',     label: 'Sepia',      primary: '#c0882a', lightBg: '#f5f0e8', darkBg: '#1a0f07' },
+  { id: 'orange',    label: 'Orange',     primary: '#aa4124', lightBg: '#f6f1ef', darkBg: '#161310' },
+  { id: 'emerald',   label: 'Emerald',    primary: '#00714c', lightBg: '#eff4f1', darkBg: '#101512' },
+  { id: 'sky',       label: 'Sky',        primary: '#006a93', lightBg: '#eff3f6', darkBg: '#0f1418' },
+  { id: 'violet',    label: 'Violet',     primary: '#674ca8', lightBg: '#f2f2f6', darkBg: '#131318' },
+  { id: 'rose',      label: 'Rose',       primary: '#a33854', lightBg: '#f6f1f1', darkBg: '#181212' },
+  { id: 'slate',     label: 'Slate',      primary: '#36414c', lightBg: '#eff3f6', darkBg: '#111417' },
+  { id: 'gold',      label: 'Gold',       primary: '#855c00', lightBg: '#f5f2eb', darkBg: '#15130e' },
+  { id: 'trueblack', label: 'True Black', primary: '#a6431c', lightBg: '#f1f2f4', darkBg: '#070709' },
+  { id: 'warm',      label: 'Warm',       primary: '#944e00', lightBg: '#f8f1e9', darkBg: '#17130d' },
+  { id: 'nord',      label: 'Nord',       primary: '#256691', lightBg: '#e7eef5', darkBg: '#202a32' },
+  { id: 'sepia',     label: 'Sepia',      primary: '#8f461f', lightBg: '#f7ebe0', darkBg: '#19120b' },
 ];

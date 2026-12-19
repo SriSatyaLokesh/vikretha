@@ -126,12 +126,11 @@ export const THEME_COLOR = "#2563eb";
 
 The rules ensure only email addresses in your shop's `authorized_emails` list can read or write data. The first sign-in bootstraps this list with your email automatically.
 
-### Step 6 — Enable GitHub Pages
+### Step 6 — Enable GitHub Pages or Cloudflare Pages
 
-1. Go to your fork on GitHub → **Settings** → **Pages** (left sidebar)
-2. Under **Source**: select **Deploy from a branch**
-3. **Branch**: `main`, **Folder**: `/ (root)` → **Save**
-4. After ~60 seconds, your site is live at: `https://{your-username}.github.io/{repo-name}/`
+- **GitHub Pages (public repos):** Go to **Settings → Pages** → under **Source**, select **GitHub Actions** (`.github/workflows/deploy.yml` builds and deploys `dist/` automatically on push to `main`).
+- **Cloudflare Pages (public & private repos):** Connect your fork, set **Build command** to `npm run build`, and **Build output directory** to `dist`.
+- See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for quota details and local `npm run dev` / `npm run build` commands.
 
 ### Step 7 — First sign-in
 
@@ -162,7 +161,7 @@ Every field in `shop.config.js`:
 | `THEME_COLOR` | string | `"#2563eb"` | Primary colour (hex) — used for header, buttons, and bar charts |
 | `LOGO_URL` | string | `"https://..."` | URL to shop logo image shown on receipts and in the mobile navigation header. Leave `""` to display `SHOP_NAME` as a Kaushan Script wordmark. Owners can also set this from Settings (saved to Firestore; overrides this value at runtime). |
 | `RECEIPT_FOOTER` | string | `"No exchange after 7 days."` | Custom footer text printed at the bottom of every receipt. Leave `""` for the default "THANK YOU FOR SHOPPING!". |
-| `COLOR_THEME` | string | `"gold"` | Default app-wide color palette. One of: `orange`, `emerald`, `sky`, `violet`, `rose`, `slate`, `gold`. Owners can override this live from the Settings screen (saved to Firestore). |
+| `COLOR_THEME` | string | `"gold"` | Default app-wide color palette. One of: `orange`, `emerald`, `sky`, `violet`, `rose`, `slate`, `gold`, `trueblack`, `warm`, `nord`, `sepia`. Owners can override this live from the Settings screen (saved to Firestore). |
 
 ---
 
@@ -189,7 +188,7 @@ Owners can customise the following from the Settings screen without editing any 
 |---------|----------|
 | **Shop Identity** | Shop display name (used in header and receipts) |
 | **Receipt Branding** | Logo URL (shown on receipt canvas and mobile header) + footer text |
-| **Color Theme** | Visual palette picker with live preview — one of `orange`, `emerald`, `sky`, `violet`, `rose`, `slate`, `gold` |
+| **Color Theme** | Visual palette picker with live preview — 11 OKLCH-calibrated palettes (`orange`, `emerald`, `sky`, `violet`, `rose`, `slate`, `gold`, `trueblack`, `warm`, `nord`, `sepia`) across comfortable Light & Dark modes |
 | **Login Screen** | Tagline, description paragraph, and feature bullet list shown on the sign-in page |
 | **Staff Access** | Add / remove staff emails and assign roles |
 
@@ -259,18 +258,20 @@ Requires Node.js 18+. No `npm install` needed.
 
 | Layer | Choice | Notes |
 |-------|--------|-------|
-| Hosting | GitHub Pages | Free, HTTPS, CDN |
-| Frontend | Vanilla JS ES Modules | No build step, fork-and-go |
-| Styling | Custom CSS | Mobile-first, responsive |
+| Hosting | GitHub Pages / Cloudflare Pages | Free static hosting (`dist/`, `base: './'`) — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| Frontend | React 19 + TypeScript + Vite | Typed SPA with lazy route chunks (`npm run build`) |
+| Styling & UI | Tailwind CSS v4 + `shadcn/ui` (Radix) + `lucide-react` | 11 OKLCH-calibrated, WCAG AA & APCA contrast-audited Light/Dark palettes, `tabular-nums`, keyboard-first UX |
+| Tables & Shortcuts | `@tanstack/react-table` + `cmdk` | Sortable/filterable tables + `Ctrl/Cmd+K` command palette & POS hotkeys |
 | Database | Firebase Firestore (Spark) | 20K writes/day, offline sync |
-| Auth | Firebase Auth (Email/Password) | Per-user access control |
+| Auth | Firebase Auth (Email/Password) | Per-user RBAC & access-request flow |
 | Offline | Firestore SDK IndexedDB | Automatic write queue |
-| Receipts | Canvas 2D API | 0 KB dependency |
-| Charts | CSS Flexbox | No library |
-| Export | SheetJS via CDN | Lazy-loaded on first use |
-| WhatsApp | Web Share API + wa.me | Native + fallback |
-| PWA | Service Worker + manifest.json | Installable |
-| Routing | Hash-based (`#/route`) | Works on GitHub Pages |
+| Receipts | Canvas 2D API | Thermal receipt + Code 39 barcode, 0 KB dependency |
+| Charts | Accessible SVG AreaChart | 7-day & 30-day trends with keyboard/touch scrub |
+| Export | SheetJS (`xlsx`) | Dynamically imported only on export |
+| WhatsApp | Web Share API + `wa.me` | Native PNG share + fallback |
+| PWA | `vite-plugin-pwa` (Workbox) | Installable, caches app shell (`shop.config.js` stays `NetworkFirst`) |
+| Routing | Hash-based (`/#/route`) | Works seamlessly on GitHub Pages subpaths & Cloudflare Pages |
+| Testing | Vitest + React Testing Library + `vitest-axe` | Unit, component, RBAC, keyboard & WCAG a11y suite (`npm run test:run`) |
 
 ---
 

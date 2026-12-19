@@ -1,18 +1,38 @@
 {
   "name": "vikretha",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "description": "Zero-cost shop management PWA for small retailers",
   "main": "app.js",
   "type": "module",
   "scripts": {
-    "start": "serve -l 3000 .",
-    "dev": "serve -l 3000 .",
+    "dev": "vite",
+    "start": "vite preview --port 3000",
+    "build": "vite build",
+    "preview": "vite preview --port 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest",
+    "test:run": "vitest run",
     "serve:py": "python3 -m http.server 3000",
     "seed": "node scripts/seed-demo.js",
     "deploy-rules": "node scripts/deploy-rules.js"
   },
   "devDependencies": {
-    "serve": "^14.2.4"
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "axe-core": "^4.14.1",
+    "jsdom": "^31.3.0",
+    "serve": "^14.2.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2",
+    "vitest-axe": "^0.1.0"
   },
   "keywords": [
     "pwa",
@@ -23,5 +43,20 @@
     "firestore"
   ],
   "author": "SriSatyaLokesh",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@tanstack/react-table": "^8.21.3",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
+    "firebase": "^13.5.1",
+    "lucide-react": "^1.94.0",
+    "radix-ui": "^1.9.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3",
+    "xlsx": "^0.18.5"
+  }
 }

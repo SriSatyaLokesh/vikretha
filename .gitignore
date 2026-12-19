@@ -1,6 +1,8 @@
 # Dependencies
 node_modules/
 package-lock.json
+dist/
+dev-dist/
 
 # Environment / secrets
 .env
